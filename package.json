@@ -1,5 +1,5 @@
 {
-  "name": "fhevm-hardhat-template",
+  "name": "blindvein",
   "description": "Hardhat-based template for developing FHEVM Solidity smart contracts",
   "version": "0.4.1",
   "engines": {

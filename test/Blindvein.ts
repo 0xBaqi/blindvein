@@ -3,15 +3,15 @@ import { ethers, fhevm } from "hardhat";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
 import { expect } from "chai";
 import { FhevmType } from "@fhevm/hardhat-plugin";
-import { Borehole, Borehole__factory } from "../types";
+import { Blindvein, Blindvein__factory } from "../types";
 
 const SOLO_OFFSET = 1n << 128n;
 
-describe("Borehole", function () {
+describe("Blindvein", function () {
   let deployer: HardhatEthersSigner;
   let alice: HardhatEthersSigner;
   let bob: HardhatEthersSigner;
-  let game: Borehole;
+  let game: Blindvein;
   let addr: string;
 
   before(async function () {
@@ -20,8 +20,8 @@ describe("Borehole", function () {
 
   beforeEach(async function () {
     if (!fhevm.isMock) this.skip();
-    const factory = (await ethers.getContractFactory("Borehole")) as Borehole__factory;
-    game = (await factory.deploy()) as Borehole;
+    const factory = (await ethers.getContractFactory("Blindvein")) as Blindvein__factory;
+    game = (await factory.deploy()) as Blindvein;
     addr = await game.getAddress();
   });
 
@@ -34,9 +34,9 @@ describe("Borehole", function () {
     await (await game.connect(player).drill(fieldId, input.handles[0], input.inputProof)).wait();
   }
 
-  async function build(player: HardhatEthersSigner, fieldId: bigint, cell: number) {
+  async function stake(player: HardhatEthersSigner, fieldId: bigint, cell: number) {
     const input = await enc(player, cell);
-    await (await game.connect(player).build(fieldId, input.handles[0], input.inputProof)).wait();
+    await (await game.connect(player).stake(fieldId, input.handles[0], input.inputProof)).wait();
   }
 
   async function publicMap(fieldId: bigint): Promise<number[]> {
@@ -51,7 +51,7 @@ describe("Borehole", function () {
     return SOLO_OFFSET + (await game.soloCount());
   }
 
-  it("solo round: drill results are private, map and score verify after build", async function () {
+  it("solo round: drill results are private, map and score verify after staking", async function () {
     const fieldId = await openSolo(alice);
 
     await drill(alice, fieldId, 0);
@@ -59,18 +59,18 @@ describe("Borehole", function () {
     const play = await game.getPlay(fieldId, alice.address);
     expect(play.drills).to.eq(2);
 
-    // Alice can read her own boreholes
+    // Alice can read her own core samples
     const r0 = Number(await fhevm.userDecryptEuint(FhevmType.euint8, play.drillResults[0], addr, alice));
     const r1 = Number(await fhevm.userDecryptEuint(FhevmType.euint8, play.drillResults[1], addr, alice));
 
-    // Bob cannot read Alice's borehole
+    // Bob cannot read Alice's sample
     await expect(fhevm.userDecryptEuint(FhevmType.euint8, play.drillResults[0], addr, bob)).to.be.rejected;
 
     // Nobody can publicly decrypt the map before the field closes
     const cellsBefore = await game.getCells(fieldId);
     await expect(fhevm.publicDecryptEuint(FhevmType.euint8, cellsBefore[0])).to.be.rejected;
 
-    await build(alice, fieldId, 14);
+    await stake(alice, fieldId, 14);
     const [, revealed] = await game.getField(fieldId);
     expect(revealed).to.eq(true);
 
@@ -83,15 +83,15 @@ describe("Borehole", function () {
     const score = Number(await fhevm.publicDecryptEuint(FhevmType.euint8, after.score));
     expect(score).to.eq(map[14] * 10 + 2 * 6);
 
-    // Anyone can reveal where she built and check it
+    // Anyone can reveal where she staked and check it
     await (await game.connect(bob).revealSite(fieldId, alice.address)).wait();
     const site = Number(await fhevm.publicDecryptEuint(FhevmType.euint8, after.site));
     expect(site).to.eq(14);
   });
 
-  it("ground is correlated in 2x2 blocks", async function () {
+  it("gold is correlated in 2x2 blocks", async function () {
     const fieldId = await openSolo(alice);
-    await build(alice, fieldId, 0);
+    await stake(alice, fieldId, 0);
     const map = await publicMap(fieldId);
     for (let br = 0; br < 3; br++) {
       for (let bc = 0; bc < 3; bc++) {
@@ -102,7 +102,7 @@ describe("Borehole", function () {
     }
   });
 
-  it("enforces drill limit, single build, and no play after build", async function () {
+  it("enforces drill limit, single claim, and no play after staking", async function () {
     const fieldId = await openSolo(alice);
     for (let i = 0; i < 4; i++) await drill(alice, fieldId, i);
     const input = await enc(alice, 5);
@@ -110,9 +110,9 @@ describe("Borehole", function () {
       game,
       "NoDrillsLeft",
     );
-    await build(alice, fieldId, 3);
+    await stake(alice, fieldId, 3);
     const again = await enc(alice, 4);
-    await expect(game.connect(alice).build(fieldId, again.handles[0], again.inputProof)).to.be.revertedWithCustomError(
+    await expect(game.connect(alice).stake(fieldId, again.handles[0], again.inputProof)).to.be.revertedWithCustomError(
       game,
       "FieldClosed",
     );
@@ -130,9 +130,9 @@ describe("Borehole", function () {
     );
   });
 
-  it("out-of-range index scores zero strength", async function () {
+  it("out-of-range index scores zero grade", async function () {
     const fieldId = await openSolo(alice);
-    await build(alice, fieldId, 200);
+    await stake(alice, fieldId, 200);
     const play = await game.getPlay(fieldId, alice.address);
     expect(Number(await fhevm.publicDecryptEuint(FhevmType.euint8, play.score))).to.eq(4 * 6);
   });
@@ -143,8 +143,8 @@ describe("Borehole", function () {
     await expect(game.openDaily()).to.be.revertedWithCustomError(game, "AlreadyOpen");
 
     await drill(alice, fieldId, 7);
-    await build(alice, fieldId, 7);
-    await build(bob, fieldId, 30);
+    await stake(alice, fieldId, 7);
+    await stake(bob, fieldId, 30);
     expect(await game.getPlayers(fieldId)).to.deep.eq([alice.address, bob.address]);
 
     // Scores are public right away; sites and the map are not
@@ -157,7 +157,7 @@ describe("Borehole", function () {
 
     await time.increase(24 * 60 * 60);
     const late = await enc(alice, 1);
-    await expect(game.connect(deployer).build(fieldId, late.handles[0], late.inputProof)).to.be.revertedWithCustomError(
+    await expect(game.connect(deployer).stake(fieldId, late.handles[0], late.inputProof)).to.be.revertedWithCustomError(
       game,
       "FieldClosed",
     );
