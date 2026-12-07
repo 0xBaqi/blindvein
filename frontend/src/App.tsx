@@ -1,0 +1,573 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { Contract, JsonRpcSigner } from "ethers";
+import {
+  CONTRACT_ADDRESS,
+  connectWallet,
+  encryptCell,
+  friendlyError,
+  getFhe,
+  isSet,
+  publicDecrypt,
+  userDecrypt,
+} from "./chain";
+
+const SIZE = 6;
+const CELLS = 36;
+const MAX_SAMPLES = 4;
+const BONUS = 6;
+const MAX_GRADE = 17;
+
+type Mode = "today" | "yesterday" | "practice";
+
+type Play = { drills: number; staked: boolean; drillResults: string[]; site: string; score: string };
+
+type FieldView = {
+  id: bigint;
+  exists: boolean;
+  revealed: boolean;
+  solo: string;
+  closesAt: number;
+  playerCount: number;
+  play: Play | null;
+  map: number[] | null;
+  board: { address: string; score: number }[];
+  myGrades: (number | null)[];
+  myClaim: number | null;
+  myScore: number | null;
+};
+
+type Wallet = { signer: JsonRpcSigner; address: string; contract: Contract };
+
+const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+
+// Positions of a player's samples are only known to their own browser (they were sent encrypted).
+function storeKey(id: bigint, addr: string) {
+  return `blindvein:samples:${id}:${addr.toLowerCase()}`;
+}
+function loadSamples(id: bigint, addr: string): number[] {
+  try {
+    return JSON.parse(localStorage.getItem(storeKey(id, addr)) || "[]");
+  } catch {
+    return [];
+  }
+}
+function saveSamples(id: bigint, addr: string, cells: number[]) {
+  try {
+    localStorage.setItem(storeKey(id, addr), JSON.stringify(cells));
+  } catch {
+    /* storage unavailable: positions just won't persist */
+  }
+}
+function loadPractice(addr: string): bigint | null {
+  try {
+    const v = localStorage.getItem(`blindvein:practice:${addr.toLowerCase()}`);
+    return v ? BigInt(v) : null;
+  } catch {
+    return null;
+  }
+}
+function clearPractice(addr: string) {
+  try {
+    localStorage.removeItem(`blindvein:practice:${addr.toLowerCase()}`);
+  } catch {
+    /* ignore */
+  }
+}
+function savePractice(addr: string, id: bigint) {
+  try {
+    localStorage.setItem(`blindvein:practice:${addr.toLowerCase()}`, id.toString());
+  } catch {
+    /* ignore */
+  }
+}
+
+const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+const cellName = (i: number) => `${"ABCDEF"[i % SIZE]}${Math.floor(i / SIZE) + 1}`;
+
+function useCountdown(target: number) {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const left = Math.max(0, Math.floor(target - now));
+  const h = Math.floor(left / 3600);
+  const m = Math.floor((left % 3600) / 60);
+  const s = left % 60;
+  return { left, label: `${h}h ${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s` };
+}
+
+export default function App() {
+  const [wallet, setWallet] = useState<Wallet | null>(null);
+  const [mode, setMode] = useState<Mode>("today");
+  const [field, setField] = useState<FieldView | null>(null);
+  const [samples, setSamples] = useState<number[]>([]);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const connect = async () => {
+    setError(null);
+    try {
+      setBusy("Connecting wallet…");
+      const w = await connectWallet();
+      setWallet(w);
+      setBusy("Loading encryption keys…");
+      await getFhe();
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const load = useCallback(async () => {
+    if (!wallet) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const { contract, address, signer } = wallet;
+      let id: bigint | null;
+      if (mode === "practice") id = loadPractice(address);
+      else {
+        const today: bigint = await contract.todayId();
+        id = mode === "today" ? today : today - 1n;
+      }
+      if (id === null) {
+        setField(null);
+        setSamples([]);
+        return;
+      }
+      const f = await contract.getField(id);
+      const view: FieldView = {
+        id,
+        exists: f[0],
+        revealed: f[1],
+        solo: f[2],
+        closesAt: Number(f[3]),
+        playerCount: Number(f[4]),
+        play: null,
+        map: null,
+        board: [],
+        myGrades: [],
+        myClaim: null,
+        myScore: null,
+      };
+      setSamples(loadSamples(id, address));
+      if (!view.exists) {
+        setField(view);
+        return;
+      }
+      const p = await contract.getPlay(id, address);
+      const play: Play = {
+        drills: Number(p[0]),
+        staked: p[1],
+        drillResults: (p[2] as string[]).slice(0, Number(p[0])),
+        site: p[3],
+        score: p[4],
+      };
+      view.play = play;
+
+      // Public data: scores (and the full map once revealed)
+      const publicHandles: string[] = [];
+      const cells: string[] = view.revealed ? [...((await contract.getCells(id)) as string[])] : [];
+      publicHandles.push(...cells);
+      const boardRows: { address: string; score: string }[] = [];
+      if (view.solo === ZERO_ADDR) {
+        const players: string[] = await contract.getPlayers(id);
+        const plays = await Promise.all(players.map((a) => contract.getPlay(id, a)));
+        plays.forEach((pl, i) => {
+          if (pl[1] && isSet(pl[4])) boardRows.push({ address: players[i], score: pl[4] });
+        });
+      } else if (play.staked) {
+        boardRows.push({ address, score: play.score });
+      }
+      publicHandles.push(...boardRows.map((r) => r.score));
+      const pub = await publicDecrypt(publicHandles);
+      if (view.revealed) {
+        view.map = cells.map((h) => pub.get(h.toLowerCase()) ?? 0);
+      }
+      view.board = boardRows
+        .map((r) => ({ address: r.address, score: pub.get(r.score.toLowerCase()) ?? 0 }))
+        .sort((a, b) => b.score - a.score);
+      if (play.staked) view.myScore = pub.get(play.score.toLowerCase()) ?? null;
+
+      // Private data: my own samples and my claim
+      const mine = [...play.drillResults, ...(play.staked ? [play.site] : [])];
+      if (mine.some(isSet)) {
+        setBusy("Reading your core samples (sign once to decrypt)…");
+        const priv = await userDecrypt(signer, address, mine);
+        view.myGrades = play.drillResults.map((h) => priv.get(h.toLowerCase()) ?? null);
+        if (play.staked) view.myClaim = priv.get(play.site.toLowerCase()) ?? null;
+      }
+      setField(view);
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setBusy(null);
+      setLoading(false);
+    }
+  }, [wallet, mode]);
+
+  useEffect(() => {
+    setSelected(null);
+    load();
+  }, [load]);
+
+  const run = async (label: string, fn: () => Promise<void>) => {
+    setError(null);
+    setBusy(label);
+    try {
+      await fn();
+      await load();
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const openField = () =>
+    run(mode === "practice" ? "Generating a hidden goldfield…" : "Opening today's goldfield…", async () => {
+      const { contract, address } = wallet!;
+      if (mode === "practice") {
+        const tx = await contract.openSolo();
+        const rc = await tx.wait();
+        for (const log of rc.logs) {
+          try {
+            const parsed = contract.interface.parseLog(log);
+            if (parsed?.name === "FieldOpened") savePractice(address, parsed.args[0] as bigint);
+          } catch {
+            /* other logs */
+          }
+        }
+      } else {
+        await (await contract.openDaily()).wait();
+      }
+    });
+
+  const takeSample = (cell: number) =>
+    run(`Encrypting and drilling ${cellName(cell)}…`, async () => {
+      const { contract, address } = wallet!;
+      const enc = await encryptCell(address, cell);
+      await (await contract.drill(field!.id, enc.handles[0], enc.inputProof)).wait();
+      const next = [...samples, cell];
+      saveSamples(field!.id, address, next);
+      setSamples(next);
+    });
+
+  const stakeClaim = (cell: number) =>
+    run(`Encrypting and staking your claim on ${cellName(cell)}…`, async () => {
+      const { contract, address } = wallet!;
+      const enc = await encryptCell(address, cell);
+      await (await contract.stake(field!.id, enc.handles[0], enc.inputProof)).wait();
+    });
+
+  const reveal = () =>
+    run("Revealing the full map…", async () => {
+      await (await wallet!.contract.revealField(field!.id)).wait();
+    });
+
+  // Per-cell knowledge for rendering
+  const cellInfo = useMemo(() => {
+    const info: { grade: number | null; sampled: boolean; claim: boolean }[] = Array.from({ length: CELLS }, () => ({
+      grade: null,
+      sampled: false,
+      claim: false,
+    }));
+    if (!field) return info;
+    samples.forEach((c, i) => {
+      if (c >= 0 && c < CELLS) {
+        info[c].sampled = true;
+        if (field.myGrades[i] != null) info[c].grade = field.myGrades[i];
+      }
+    });
+    if (field.myClaim != null && field.myClaim < CELLS) info[field.myClaim].claim = true;
+    if (field.map) field.map.forEach((g, i) => (info[i].grade = g));
+    return info;
+  }, [field, samples]);
+
+  const play = field?.play;
+  const samplesLeft = MAX_SAMPLES - (play?.drills ?? 0);
+  const canAct = !!field?.exists && !field.revealed && !play?.staked && mode !== "yesterday" && !busy;
+  const countdown = useCountdown(field?.closesAt ?? 0);
+  const dailyClosed = field && field.solo === ZERO_ADDR && field.exists && countdown.left === 0;
+
+  const verify = useMemo(() => {
+    if (!field?.map || field.myClaim == null || field.myScore == null || !play) return null;
+    const grade = field.myClaim < CELLS ? field.map[field.myClaim] : 0;
+    const expected = grade * 10 + (MAX_SAMPLES - play.drills) * BONUS;
+    const sampleChecks = samples.map((c, i) => ({ c, mine: field.myGrades[i], map: field.map![c] }));
+    return { grade, expected, ok: expected === field.myScore, sampleChecks };
+  }, [field, play, samples]);
+
+  return (
+    <div className="page">
+      <header className="top">
+        <div className="brand">
+          <img src="/favicon.svg" alt="" />
+          <div>
+            <h1>Blindvein</h1>
+            <p>the gold is onchain. nobody can see it.</p>
+          </div>
+        </div>
+        {wallet ? (
+          <span className="addr">{short(wallet.address)}</span>
+        ) : (
+          <button className="btn gold" onClick={connect} disabled={!!busy}>
+            Connect wallet
+          </button>
+        )}
+      </header>
+
+      {!CONTRACT_ADDRESS && <div className="note warn">Contract address not configured (VITE_CONTRACT_ADDRESS).</div>}
+
+      {!wallet ? (
+        <Intro onConnect={connect} busy={!!busy} />
+      ) : (
+        <>
+          <nav className="tabs">
+            {(["today", "yesterday", "practice"] as Mode[]).map((m) => (
+              <button key={m} className={mode === m ? "tab on" : "tab"} onClick={() => setMode(m)} disabled={!!busy}>
+                {m === "today" ? "Today's goldfield" : m === "yesterday" ? "Yesterday" : "Practice"}
+              </button>
+            ))}
+          </nav>
+
+          <main className="game">
+            <section className="board-wrap">
+              <div className="axis-top">
+                {"ABCDEF".split("").map((l) => (
+                  <span key={l}>{l}</span>
+                ))}
+              </div>
+              <div className="board-row">
+                <div className="axis-left">
+                  {[1, 2, 3, 4, 5, 6].map((n) => (
+                    <span key={n}>{n}</span>
+                  ))}
+                </div>
+                <div className={`board ${field?.revealed ? "revealed" : ""}`}>
+                  {cellInfo.map((c, i) => {
+                    const glow = c.grade != null ? c.grade / MAX_GRADE : 0;
+                    return (
+                      <button
+                        key={i}
+                        className={`cell ${c.sampled ? "sampled" : ""} ${c.claim ? "claim" : ""} ${selected === i ? "sel" : ""} ${c.grade != null ? "known" : ""}`}
+                        style={{ ["--g" as string]: glow }}
+                        onClick={() => setSelected(i)}
+                        disabled={!field?.exists}
+                        aria-label={`Cell ${cellName(i)}`}
+                      >
+                        {c.grade != null ? <b>{c.grade}</b> : c.sampled ? <i>…</i> : <span>?</span>}
+                        {c.claim && <em>◆</em>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <p className="legend">
+                Numbers are gold grade in g/t (0–17). Gold runs in 2×2 patches, so a sample hints at its neighbours.
+              </p>
+            </section>
+
+            <aside className="panel">
+              {loading && !field ? (
+                <p className="muted">Loading…</p>
+              ) : mode === "practice" && !field ? (
+                <Card title="Practice field">
+                  <p>A private goldfield just for you. It reveals the moment you stake, so you can verify a full round in minutes.</p>
+                  <button className="btn gold" onClick={openField} disabled={!!busy}>
+                    Start a practice field
+                  </button>
+                </Card>
+              ) : field && !field.exists ? (
+                <Card title={mode === "yesterday" ? "Yesterday" : mode === "today" ? "Today's goldfield" : "Practice"}>
+                  {mode === "yesterday" ? (
+                    <p>No goldfield was opened yesterday.</p>
+                  ) : (
+                    <>
+                      <p>Nobody has opened today's goldfield yet. Opening it generates a hidden 6×6 map with encrypted randomness. You'll be first in.</p>
+                      <button className="btn gold" onClick={openField} disabled={!!busy}>
+                        Open today's goldfield
+                      </button>
+                    </>
+                  )}
+                </Card>
+              ) : field ? (
+                <>
+                  <Card title={mode === "practice" ? "Practice field" : mode === "today" ? "Today's goldfield" : "Yesterday's goldfield"}>
+                    <div className="stats">
+                      <Stat k="Samples left" v={play?.staked ? "—" : String(samplesLeft)} />
+                      <Stat k="Prospectors" v={field.solo === ZERO_ADDR ? String(field.playerCount) : "just you"} />
+                      <Stat
+                        k={field.revealed ? "Map" : field.solo === ZERO_ADDR ? "Closes in" : "Map"}
+                        v={field.revealed ? "revealed" : field.solo === ZERO_ADDR ? (dailyClosed ? "closed" : countdown.label) : "hidden"}
+                      />
+                    </div>
+
+                    {canAct && !dailyClosed && (
+                      <div className="actions">
+                        {selected == null ? (
+                          <p className="muted">Pick a cell on the map.</p>
+                        ) : (
+                          <>
+                            <p>
+                              Cell <b>{cellName(selected)}</b>
+                              {cellInfo[selected].sampled && cellInfo[selected].grade != null && <> · your sample: {cellInfo[selected].grade} g/t</>}
+                            </p>
+                            <button
+                              className="btn"
+                              onClick={() => takeSample(selected)}
+                              disabled={!!busy || samplesLeft === 0 || cellInfo[selected].sampled}
+                            >
+                              Take core sample <small>(−{BONUS} pts)</small>
+                            </button>
+                            <button className="btn gold" onClick={() => stakeClaim(selected)} disabled={!!busy}>
+                              Stake claim here
+                            </button>
+                          </>
+                        )}
+                        <p className="fine">
+                          Score = grade × 10 + {BONUS} for every unused sample. Your cell choice is encrypted before it leaves your browser.
+                        </p>
+                      </div>
+                    )}
+
+                    {field.myGrades.length > 0 && (
+                      <ul className="samples">
+                        {field.myGrades.map((g, i) => (
+                          <li key={i}>
+                            <span>Sample {i + 1}</span>
+                            <span>{samples[i] != null ? cellName(samples[i]) : "?"}</span>
+                            <b>{g == null ? "…" : `${g} g/t`}</b>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {play?.staked && (
+                      <div className="result">
+                        <p>
+                          Claim staked{field.myClaim != null && <> on <b>{cellName(field.myClaim)}</b></>}. Score:{" "}
+                          <b className="big">{field.myScore ?? "…"}</b>
+                        </p>
+                        {!field.revealed && <p className="muted">Your score is public. Where you staked is not. The map reveals when the day ends.</p>}
+                      </div>
+                    )}
+
+                    {dailyClosed && !field.revealed && (
+                      <button className="btn gold" onClick={reveal} disabled={!!busy}>
+                        Reveal the full map
+                      </button>
+                    )}
+
+                    {mode === "practice" && field.revealed && (
+                      <button className="btn" onClick={() => { clearPractice(wallet.address); setField(null); setSamples([]); }} disabled={!!busy}>
+                        New practice field
+                      </button>
+                    )}
+                  </Card>
+
+                  {verify && (
+                    <Card title="Verify">
+                      <p className={verify.ok ? "ok" : "bad"}>
+                        {verify.ok ? "✓" : "✗"} {field.myClaim != null && cellName(field.myClaim)} has {verify.grade} g/t → {verify.grade} × 10 +{" "}
+                        {(MAX_SAMPLES - (play?.drills ?? 0)) * BONUS} bonus = {verify.expected}. Public score: {field.myScore}.
+                      </p>
+                      {verify.sampleChecks.map((s, i) => (
+                        <p key={i} className={s.mine === s.map ? "ok" : "bad"}>
+                          {s.mine === s.map ? "✓" : "✗"} Sample {cellName(s.c)}: you saw {s.mine ?? "?"}, map says {s.map}
+                        </p>
+                      ))}
+                      <p className="fine">Everything above was decrypted from public ciphertexts on Sepolia. Nothing came from a server.</p>
+                    </Card>
+                  )}
+
+                  {field.solo === ZERO_ADDR && (
+                    <Card title="Leaderboard">
+                      {field.board.length === 0 ? (
+                        <p className="muted">No claims staked yet.</p>
+                      ) : (
+                        <ol className="lb">
+                          {field.board.slice(0, 10).map((r, i) => (
+                            <li key={r.address} className={r.address.toLowerCase() === wallet.address.toLowerCase() ? "me" : ""}>
+                              <span>{i + 1}</span>
+                              <span>{short(r.address)}</span>
+                              <b>{r.score}</b>
+                            </li>
+                          ))}
+                        </ol>
+                      )}
+                    </Card>
+                  )}
+                </>
+              ) : null}
+
+              {busy && <div className="note">{busy}</div>}
+              {error && <div className="note warn">{error}</div>}
+            </aside>
+          </main>
+        </>
+      )}
+
+      <footer>
+        <span>Built on Zama FHEVM · Sepolia</span>
+        {CONTRACT_ADDRESS && (
+          <a href={`https://sepolia.etherscan.io/address/${CONTRACT_ADDRESS}`} target="_blank" rel="noreferrer">
+            Contract
+          </a>
+        )}
+        <a href="https://github.com/0xBaqi/blindvein" target="_blank" rel="noreferrer">
+          GitHub
+        </a>
+      </footer>
+    </div>
+  );
+}
+
+function Intro({ onConnect, busy }: { onConnect: () => void; busy: boolean }) {
+  return (
+    <section className="intro">
+      <h2>A goldfield nobody can see.</h2>
+      <p>
+        Every day, a 6×6 goldfield is generated onchain with encrypted randomness. Not the players, not the deployer, not the
+        contract owner: nobody knows where the gold is.
+      </p>
+      <ol>
+        <li>
+          <b>Sample.</b> Take up to 4 core samples. Only you can read them.
+        </li>
+        <li>
+          <b>Stake.</b> Pick one cell to claim. Your choice is encrypted, so nobody can copy you.
+        </li>
+        <li>
+          <b>Reveal.</b> When the day ends, the whole map is decrypted publicly so anyone can check every score.
+        </li>
+      </ol>
+      <p className="muted">Fewer samples means a bigger bonus. Gold runs in patches, so every sample tells you something.</p>
+      <button className="btn gold" onClick={onConnect} disabled={busy}>
+        Connect wallet to prospect
+      </button>
+    </section>
+  );
+}
+
+function Card({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="card">
+      <h3>{title}</h3>
+      {children}
+    </div>
+  );
+}
+
+function Stat({ k, v }: { k: string; v: string }) {
+  return (
+    <div className="stat">
+      <span>{k}</span>
+      <b>{v}</b>
+    </div>
+  );
+}
