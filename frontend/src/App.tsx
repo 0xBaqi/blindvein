@@ -347,31 +347,25 @@ export default function App() {
             <p>the gold is onchain. nobody can see it.</p>
           </div>
         </div>
-        {wallet ? (
-          <span className="addr">{short(wallet.address)}</span>
-        ) : (
-          <button className="btn gold" onClick={connect} disabled={!!busy}>
-            Connect wallet
-          </button>
+        {wallet && (
+          <nav className="tabs">
+            {(["today", "yesterday", "practice"] as Mode[]).map((m) => (
+              <button key={m} className={mode === m ? "tab on" : "tab"} onClick={() => setMode(m)} disabled={!!busy}>
+                {m === "today" ? "Today" : m === "yesterday" ? "Yesterday" : "Practice"}
+              </button>
+            ))}
+          </nav>
         )}
+        {wallet ? <span className="addr">{short(wallet.address)}</span> : <span className="addr ghost">Sepolia</span>}
       </header>
 
       {!CONTRACT_ADDRESS && <div className="note warn">Contract address not configured (VITE_CONTRACT_ADDRESS).</div>}
-      {!wallet && busy && <div className="note">{busy}</div>}
-      {!wallet && error && <div className="note warn">{error}</div>}
+      {!wallet && (busy || error) && <div className={`note toast ${error ? "warn" : ""}`}>{error || busy}</div>}
 
       {!wallet ? (
         <Intro onConnect={connect} busy={!!busy} hasWallet={hasWallet} />
       ) : (
         <>
-          <nav className="tabs">
-            {(["today", "yesterday", "practice"] as Mode[]).map((m) => (
-              <button key={m} className={mode === m ? "tab on" : "tab"} onClick={() => setMode(m)} disabled={!!busy}>
-                {m === "today" ? "Today's goldfield" : m === "yesterday" ? "Yesterday" : "Practice"}
-              </button>
-            ))}
-          </nav>
-
           <main className="game">
             <section className="board-wrap">
               <div className="axis-top">
@@ -391,7 +385,7 @@ export default function App() {
                     return (
                       <button
                         key={i}
-                        className={`cell ${c.sampled ? "sampled" : ""} ${c.claim ? "claim" : ""} ${selected === i ? "sel" : ""} ${c.grade != null ? "known" : ""}`}
+                        className={`cell ${c.sampled ? "sampled" : ""} ${c.claim ? "claim" : ""} ${selected === i ? "sel" : ""} ${c.grade != null ? "known strike" : ""}`}
                         style={{ ["--g" as string]: glow }}
                         onClick={() => setSelected(i)}
                         disabled={!field?.exists}
@@ -544,6 +538,15 @@ export default function App() {
 
               {busy && <div className="note">{busy}</div>}
               {error && <div className="note warn">{error}</div>}
+
+              <Card title="How it scores">
+                <div className="howto">
+                  <p><b>Sample</b> a cell to read its gold grade (0–17 g/t). Only you see it.</p>
+                  <p><b>Gold runs in 2×2 patches</b>, so one sample hints at its neighbours.</p>
+                  <p><b>Stake</b> one claim: score = grade × 10, plus {BONUS} for every sample you didn't use.</p>
+                  <p><b>Reveal:</b> the map goes public and every score can be checked.</p>
+                </div>
+              </Card>
             </aside>
           </main>
         </>
@@ -564,43 +567,84 @@ export default function App() {
   );
 }
 
+const DEMO_MAP = [3, 4, 9, 8, 2, 1, 2, 5, 9, 10, 1, 3, 12, 13, 6, 7, 0, 2, 13, 12, 7, 6, 15, 14, 4, 5, 2, 3, 17, 16, 5, 4, 3, 2, 16, 15];
+
+function DemoBoard() {
+  const [shown, setShown] = useState<number[]>([]);
+  useEffect(() => {
+    const t = setInterval(() => {
+      setShown((prev) => {
+        const next = Math.floor(Math.random() * CELLS);
+        return [...prev.filter((c) => c !== next), next].slice(-7);
+      });
+    }, 900);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div className="board demo" aria-hidden>
+      {DEMO_MAP.map((g, i) => {
+        const on = shown.includes(i);
+        return (
+          <div key={i} className={`cell ${on ? "known strike" : ""}`} style={{ ["--g" as string]: on ? g / MAX_GRADE : 0 }}>
+            {on ? <b>{g}</b> : <span>?</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function Intro({ onConnect, busy, hasWallet }: { onConnect: () => void; busy: boolean; hasWallet: boolean }) {
   const host = typeof window !== "undefined" ? window.location.host + window.location.pathname : "";
   return (
-    <section className="intro">
-      <h2>A goldfield nobody can see.</h2>
-      <p>
-        Every day, a 6×6 goldfield is generated onchain with encrypted randomness. Not the players, not the deployer, not the
-        contract owner: nobody knows where the gold is.
-      </p>
-      <ol>
-        <li>
-          <b>Sample.</b> Take up to 4 core samples. Only you can read them.
-        </li>
-        <li>
-          <b>Stake.</b> Pick one cell to claim. Your choice is encrypted, so nobody can copy you.
-        </li>
-        <li>
-          <b>Reveal.</b> When the day ends, the whole map is decrypted publicly so anyone can check every score.
-        </li>
-      </ol>
-      <p className="muted">Fewer samples means a bigger bonus. Gold runs in patches, so every sample tells you something.</p>
-      {hasWallet ? (
-        <button className="btn gold" onClick={onConnect} disabled={busy}>
-          Connect wallet to prospect
-        </button>
-      ) : (
-        <div className="nowallet">
-          <p>No wallet found in this browser. On a phone, open Blindvein inside your wallet app's browser:</p>
-          <a className="btn gold" href={`https://metamask.app.link/dapp/${host}`}>
-            Open in MetaMask app
-          </a>
-          <a className="btn" href={`https://link.trustwallet.com/open_url?coin_id=60&url=${encodeURIComponent(window.location.href)}`}>
-            Open in Trust Wallet
-          </a>
-          <p className="fine">On desktop, install MetaMask or Rabby, then reload. You'll need a little Sepolia test ETH.</p>
+    <section className="title">
+      <div className="title-copy">
+        <p className="kicker">a daily prospecting game on zama fhe</p>
+        <h2>
+          The gold is onchain.
+          <br />
+          <span>Nobody can see it.</span>
+        </h2>
+        <p className="lede">
+          Every day a hidden 6×6 goldfield is generated with encrypted randomness. Not the players, not the deployer: nobody knows
+          where the gold is. Read the ground, stake one claim, top the board.
+        </p>
+        <div className="steps">
+          <div>
+            <b>1 · Sample</b>
+            <span>Up to 4 core samples. Only you can read them.</span>
+          </div>
+          <div>
+            <b>2 · Stake</b>
+            <span>One sealed claim. Nobody can copy you.</span>
+          </div>
+          <div>
+            <b>3 · Reveal</b>
+            <span>The map goes public. Every score is checkable.</span>
+          </div>
         </div>
-      )}
+        {hasWallet ? (
+          <button className="btn gold play" onClick={onConnect} disabled={busy}>
+            Play
+          </button>
+        ) : (
+          <div className="nowallet">
+            <p>No wallet in this browser. On a phone, open Blindvein in your wallet app:</p>
+            <div className="row">
+              <a className="btn gold" href={`https://metamask.app.link/dapp/${host}`}>
+                MetaMask app
+              </a>
+              <a className="btn" href={`https://link.trustwallet.com/open_url?coin_id=60&url=${encodeURIComponent(window.location.href)}`}>
+                Trust Wallet
+              </a>
+            </div>
+            <p className="fine">On desktop, install MetaMask or Rabby and reload. You need a little Sepolia test ETH.</p>
+          </div>
+        )}
+      </div>
+      <div className="title-board">
+        <DemoBoard />
+      </div>
     </section>
   );
 }
