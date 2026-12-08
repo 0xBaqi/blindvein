@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Contract, JsonRpcSigner } from "ethers";
 import {
   CONTRACT_ADDRESS,
+  getEthereum,
   connectWallet,
   encryptCell,
   friendlyError,
@@ -119,6 +120,18 @@ export default function App() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [hasWallet, setHasWallet] = useState(() => !!getEthereum());
+
+  useEffect(() => {
+    if (hasWallet) return;
+    const check = () => setHasWallet(!!getEthereum());
+    window.addEventListener("ethereum#initialized", check, { once: true });
+    const t = setTimeout(check, 1000);
+    return () => {
+      window.removeEventListener("ethereum#initialized", check);
+      clearTimeout(t);
+    };
+  }, [hasWallet]);
 
   const connect = async () => {
     setError(null);
@@ -344,9 +357,11 @@ export default function App() {
       </header>
 
       {!CONTRACT_ADDRESS && <div className="note warn">Contract address not configured (VITE_CONTRACT_ADDRESS).</div>}
+      {!wallet && busy && <div className="note">{busy}</div>}
+      {!wallet && error && <div className="note warn">{error}</div>}
 
       {!wallet ? (
-        <Intro onConnect={connect} busy={!!busy} />
+        <Intro onConnect={connect} busy={!!busy} hasWallet={hasWallet} />
       ) : (
         <>
           <nav className="tabs">
@@ -549,7 +564,8 @@ export default function App() {
   );
 }
 
-function Intro({ onConnect, busy }: { onConnect: () => void; busy: boolean }) {
+function Intro({ onConnect, busy, hasWallet }: { onConnect: () => void; busy: boolean; hasWallet: boolean }) {
+  const host = typeof window !== "undefined" ? window.location.host + window.location.pathname : "";
   return (
     <section className="intro">
       <h2>A goldfield nobody can see.</h2>
@@ -569,9 +585,22 @@ function Intro({ onConnect, busy }: { onConnect: () => void; busy: boolean }) {
         </li>
       </ol>
       <p className="muted">Fewer samples means a bigger bonus. Gold runs in patches, so every sample tells you something.</p>
-      <button className="btn gold" onClick={onConnect} disabled={busy}>
-        Connect wallet to prospect
-      </button>
+      {hasWallet ? (
+        <button className="btn gold" onClick={onConnect} disabled={busy}>
+          Connect wallet to prospect
+        </button>
+      ) : (
+        <div className="nowallet">
+          <p>No wallet found in this browser. On a phone, open Blindvein inside your wallet app's browser:</p>
+          <a className="btn gold" href={`https://metamask.app.link/dapp/${host}`}>
+            Open in MetaMask app
+          </a>
+          <a className="btn" href={`https://link.trustwallet.com/open_url?coin_id=60&url=${encodeURIComponent(window.location.href)}`}>
+            Open in Trust Wallet
+          </a>
+          <p className="fine">On desktop, install MetaMask or Rabby, then reload. You'll need a little Sepolia test ETH.</p>
+        </div>
+      )}
     </section>
   );
 }

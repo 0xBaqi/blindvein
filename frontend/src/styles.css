@@ -101,7 +101,8 @@ a { color: var(--muted); }
 .intro { max-width: 620px; margin: 30px auto; text-align: left; }
 .intro h2 { font-size: clamp(1.8rem, 5vw, 2.6rem); margin: 0 0 12px; }
 .intro ol { padding-left: 20px; line-height: 1.7; }
-.intro .btn { max-width: 320px; }
+.intro .btn { max-width: 320px; text-align: center; text-decoration: none; }
+.nowallet p { margin: 10px 0 4px; }
 
 footer { margin-top: auto; display: flex; gap: 16px; justify-content: center; color: var(--muted); font-size: 0.82rem; padding-top: 20px; }
 
