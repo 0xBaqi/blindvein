@@ -1,8 +1,10 @@
 import { BrowserProvider, Contract, JsonRpcSigner } from "ethers";
 import { initSDK, createInstance, SepoliaConfig, type FhevmInstance } from "@zama-fhe/relayer-sdk/web";
 import abi from "./abi.json";
+import rushAbi from "./rushAbi.json";
 
 export const CONTRACT_ADDRESS = (import.meta.env.VITE_CONTRACT_ADDRESS as string) || "";
+export const RUSH_ADDRESS = (import.meta.env.VITE_RUSH_ADDRESS as string) || "";
 export const SEPOLIA_CHAIN_ID = 11155111;
 const SEPOLIA_HEX = "0xaa36a7";
 
@@ -15,7 +17,7 @@ export function getEthereum(): Eip1193 | null {
   return ((window as unknown as { ethereum?: Eip1193 }).ethereum ?? null) as Eip1193 | null;
 }
 
-export async function connectWallet(): Promise<{ signer: JsonRpcSigner; address: string; contract: Contract }> {
+export async function connectWallet(): Promise<{ signer: JsonRpcSigner; address: string; contract: Contract; rush: Contract }> {
   const eth = getEthereum();
   if (!eth) throw new Error("No wallet found. Install MetaMask or Rabby, then reload.");
   await eth.request({ method: "eth_requestAccounts" });
@@ -43,7 +45,15 @@ export async function connectWallet(): Promise<{ signer: JsonRpcSigner; address:
   const signer = await provider.getSigner();
   const address = await signer.getAddress();
   const contract = new Contract(CONTRACT_ADDRESS, abi, signer);
-  return { signer, address, contract };
+  const rush = new Contract(RUSH_ADDRESS || CONTRACT_ADDRESS, rushAbi, signer);
+  return { signer, address, contract, rush };
+}
+
+/** FHE calls are under-estimated by some RPCs; send with a 40% gas buffer. */
+export async function send(contract: Contract, method: string, ...args: unknown[]) {
+  const fn = contract.getFunction(method);
+  const est: bigint = await fn.estimateGas(...args);
+  return fn(...args, { gasLimit: (est * 14n) / 10n });
 }
 
 // ───────────── FHE ─────────────
@@ -59,6 +69,14 @@ export function getFhe(): Promise<FhevmInstance> {
     instancePromise.catch(() => (instancePromise = null));
   }
   return instancePromise;
+}
+
+export async function encryptMove(user: string, cell: number, claim: boolean) {
+  const fhe = await getFhe();
+  const input = fhe.createEncryptedInput(RUSH_ADDRESS, user);
+  input.add8(cell);
+  input.addBool(claim);
+  return input.encrypt();
 }
 
 export async function encryptCell(user: string, cell: number) {
@@ -106,6 +124,10 @@ export async function publicDecrypt(handles: string[]): Promise<Map<string, numb
   return out;
 }
 
+function sessionContracts(): string[] {
+  return [CONTRACT_ADDRESS, RUSH_ADDRESS].filter(Boolean);
+}
+
 type Session = { address: string; privateKey: string; publicKey: string; signature: string; start: number; days: number };
 let session: Session | null = null;
 
@@ -116,7 +138,7 @@ async function getSession(signer: JsonRpcSigner, address: string): Promise<Sessi
   const kp = fhe.generateKeypair();
   const start = Math.floor(Date.now() / 1000);
   const days = 1;
-  const eip712 = fhe.createEIP712(kp.publicKey, [CONTRACT_ADDRESS], start, days);
+  const eip712 = fhe.createEIP712(kp.publicKey, sessionContracts(), start, days);
   const signature = await signer.signTypedData(
     eip712.domain as never,
     { UserDecryptRequestVerification: eip712.types.UserDecryptRequestVerification } as never,
@@ -126,7 +148,12 @@ async function getSession(signer: JsonRpcSigner, address: string): Promise<Sessi
   return session;
 }
 
-export async function userDecrypt(signer: JsonRpcSigner, address: string, handles: string[]): Promise<Map<string, number>> {
+export async function userDecrypt(
+  signer: JsonRpcSigner,
+  address: string,
+  handles: string[],
+  contractAddress: string = CONTRACT_ADDRESS,
+): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   const todo = handles.filter(isSet);
   if (todo.length === 0) return out;
@@ -134,11 +161,11 @@ export async function userDecrypt(signer: JsonRpcSigner, address: string, handle
   const s = await getSession(signer, address);
   const res = await withRetry(() =>
     fhe.userDecrypt(
-      todo.map((handle) => ({ handle, contractAddress: CONTRACT_ADDRESS })),
+      todo.map((handle) => ({ handle, contractAddress })),
       s.privateKey,
       s.publicKey,
       s.signature.replace(/^0x/, ""),
-      [CONTRACT_ADDRESS],
+      sessionContracts(),
       address,
       s.start,
       s.days,
@@ -164,6 +191,15 @@ export function friendlyError(e: unknown): string {
     NoDrillsLeft: "You've used all 4 core samples.",
     AlreadyOpen: "Today's goldfield is already open.",
     NotRevealed: "The map isn't revealed yet.",
+    NoMatch: "That match doesn't exist.",
+    WrongPhase: "The match isn't at that stage.",
+    Full: "This match is full (4 players).",
+    AlreadyJoined: "You're already in this match.",
+    NotHost: "Only the host can start the match.",
+    NotEnoughPlayers: "You need at least 2 players to start.",
+    NotPlayer: "You're not in this match.",
+    AlreadyMoved: "You've already moved this round.",
+    RoundStillOpen: "The round timer hasn't run out yet.",
   };
   if (name && known[name]) return known[name];
   const msg = err?.shortMessage || err?.message || String(e);

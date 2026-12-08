@@ -6,9 +6,25 @@ Blindvein is a prospecting game built on [Zama's FHEVM](https://docs.zama.org/pr
 
 Built for the Zama Developer Program Mainnet Season 5: Confidential Gaming.
 
-- **Contract (Sepolia):** [`0x008c072258f2Eb7115b79A69CA9bB945DC5da171`](https://sepolia.etherscan.io/address/0x008c072258f2Eb7115b79A69CA9bB945DC5da171)
+- **Play:** https://blindvein.baronal.xyz
+- **Rush (matches), Sepolia:** [`0xFA2a4692A224821e85bC8C360b23d228B577A532`](https://sepolia.etherscan.io/address/0xFA2a4692A224821e85bC8C360b23d228B577A532)
+- **Daily + Practice, Sepolia:** [`0x008c072258f2Eb7115b79A69CA9bB945DC5da171`](https://sepolia.etherscan.io/address/0x008c072258f2Eb7115b79A69CA9bB945DC5da171)
 
-## How to play
+## Rush: 2–4 player matches
+
+The main mode. One hidden goldfield, 2–4 prospectors, 4 rounds.
+
+- Every round, **every player makes one sealed move at the same time**: **Sample** a cell (only you learn its grade) or **Claim** a cell (max 2 per match).
+- Both *where* you moved and *what kind* of move it was are encrypted. Opponents only see "sealed ✓".
+- **A cell claimed more than once is busted** and pays nobody, including if you claim it twice yourself. Do you claim the patch you found, or is your rival sampling the same area?
+- After round 4, anyone calls `finalize()`. The contract compares **every claim with every other claim under encryption** (`FHE.eq` on two players' ciphertexts), zeroes collisions, totals scores, then makes the map, every claim and every score publicly decryptable. The app recomputes all scores from the public data and shows ✓.
+- Invite friends with a link (`?match=<id>`). Stalled rounds can be closed after 10 minutes (`closeRound`), and players who didn't move pass.
+
+Why FHE: simultaneous sealed moves on a public chain need commit-reveal, where players must come back to reveal and a losing player can just refuse. Collision busting would also require revealing everyone's claims to compute it. Here the contract resolves collisions without any move ever being decrypted, and nobody (not the host, not the deployer) ever knows the map until the end.
+
+Verified on Sepolia (match #2): both players claimed C3 (15 g/t), which busted for both. Remaining scores were 16 and 9, matching the revealed map.
+
+## Daily and Practice (solo)
 
 1. **Sample.** Pick a cell and take a core sample. Your cell choice is encrypted in your browser, and the result is readable only by you. You get up to 4.
 2. **Stake.** Pick one cell to claim. Your claim is encrypted too, so nobody can copy a strong player.
@@ -49,13 +65,23 @@ After the field closes, `FHE.makePubliclyDecryptable` opens the map, and anyone 
 | `revealField(fieldId)` | After a daily field closes, makes the whole map publicly decryptable. |
 | `revealSite(fieldId, player)` | After reveal, makes a player's claim position public. |
 
+`contracts/BlindveinRush.sol`
+
+| Function | What it does |
+| --- | --- |
+| `createMatch()` | Generates a hidden goldfield and seats the host. |
+| `joinMatch(id)` / `startMatch(id)` | Lobby: up to 4 players; host starts with ≥2. |
+| `move(id, encCell, encIsClaim, proof)` | One sealed move per round. A claim past the 2-claim limit silently becomes a sample. |
+| `closeRound(id)` | After 10 minutes, closes a stalled round; missing players pass. |
+| `finalize(id)` | Encrypted pairwise collision check, scoring, and full public reveal. About 6.9M gas with 4 players. |
+
 Map generation: 9 hidden ore blocks (`randEuint8(8) × 2`), each covering a 2×2 patch, plus per-cell noise (`randEuint8(4)`), giving a grade of 0–17. Gas on Sepolia: opening a field costs about 2.7M, a sample about 1.2M and a stake about 2.3M.
 
 ## Run it
 
 ```bash
 npm install
-npx hardhat test                      # mock FHEVM: 6 tests
+npx hardhat test                      # mock FHEVM: 12 tests
 # Sepolia end-to-end (opens a field, samples, stakes, verifies against the revealed map)
 DEPLOYER_PRIVATE_KEY=0x... SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com \
   npx hardhat test test/BlindveinSepolia.ts --network sepolia
@@ -74,7 +100,8 @@ You need a wallet on Sepolia with a little test ETH.
 ## Tests
 
 - `test/Blindvein.ts` covers private samples, the public map after a solo stake, score verification, 2×2 patch correlation, the sample limit, single stake, solo field ownership, out-of-range claims, and the daily field lifecycle (hidden map, public scores, close, reveal).
-- `test/BlindveinSepolia.ts` plays a full round on Sepolia against the real coprocessor and relayer.
+- `test/BlindveinRush.ts` covers collisions busting, hidden move kinds, the claim cap, self-collision, a 4-player finalize within Zama's limits, lobby and turn rules, and round timeouts.
+- `test/BlindveinSepolia.ts` and `test/BlindveinRushSepolia.ts` play full games on Sepolia against the real coprocessor and relayer.
 
 ## License
 

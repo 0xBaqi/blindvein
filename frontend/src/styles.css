@@ -193,6 +193,31 @@ button.cell:hover:not(:disabled) { transform: translateY(-2px); border-color: va
 .howto b { color: var(--text); }
 .title-copy { display: flex; flex-direction: column; }
 
+/* ───────── rush ───────── */
+.rules { padding-left: 18px; margin: 8px 0; line-height: 1.6; color: var(--muted); }
+.rules b { color: var(--text); }
+.row { display: flex; gap: 10px; }
+.row .btn { flex: 1; }
+.join, .invite { display: flex; gap: 8px; align-items: stretch; }
+.join input, .invite input { flex: 1; min-width: 0; margin-top: 10px; background: var(--rock-2); border: 1px solid var(--line); border-radius: 12px; color: var(--text); padding: 0 12px; font: inherit; }
+.join .btn, .invite .btn { width: auto; white-space: nowrap; }
+.match-head { display: flex; justify-content: space-between; align-items: baseline; }
+.link { background: none; border: none; color: var(--muted); text-decoration: underline; padding: 0; }
+.seats { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.seats li { display: grid; grid-template-columns: 12px 1fr auto; gap: 10px; align-items: center; padding: 9px 12px; background: var(--rock-2); border-radius: 10px; }
+.seats li.me { outline: 1px solid var(--gold); }
+.seats i, .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.seats small { color: var(--muted); }
+.seats b { font-size: 0.85rem; color: var(--muted); }
+.owners { position: absolute; bottom: 4px; left: 0; right: 0; display: flex; justify-content: center; gap: 3px; }
+.owners i { width: 8px; height: 8px; border-radius: 50%; animation: none; }
+.cell.busted { filter: saturate(0.35) brightness(0.8); }
+.board .cell:disabled { opacity: 1; cursor: default; }
+.board .cell.known:disabled b { color: var(--text); }
+.bust { position: absolute; inset: 0; display: grid; place-items: center; color: #ff6b57; font-size: 2.6em; font-weight: 800; text-shadow: 0 0 10px rgba(0,0,0,0.9); pointer-events: none; }
+.demo-static .cell { opacity: 0.7; }
+.rush-home .board-wrap { opacity: 0.9; }
+
 /* ───────── mobile ───────── */
 @media (max-width: 900px) {
   .brand p { display: none; }

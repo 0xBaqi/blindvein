@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Contract, JsonRpcSigner } from "ethers";
+import Rush from "./Rush";
 import {
+  send,
   CONTRACT_ADDRESS,
   getEthereum,
   connectWallet,
@@ -18,7 +20,7 @@ const MAX_SAMPLES = 4;
 const BONUS = 6;
 const MAX_GRADE = 17;
 
-type Mode = "today" | "yesterday" | "practice";
+type Mode = "rush" | "today" | "yesterday" | "practice";
 
 type Play = { drills: number; staked: boolean; drillResults: string[]; site: string; score: string };
 
@@ -37,7 +39,7 @@ type FieldView = {
   myScore: number | null;
 };
 
-type Wallet = { signer: JsonRpcSigner; address: string; contract: Contract };
+type Wallet = { signer: JsonRpcSigner; address: string; contract: Contract; rush: Contract };
 
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
 
@@ -113,7 +115,7 @@ function useCountdown(target: number) {
 
 export default function App() {
   const [wallet, setWallet] = useState<Wallet | null>(null);
-  const [mode, setMode] = useState<Mode>("today");
+  const [mode, setMode] = useState<Mode>("rush");
   const [field, setField] = useState<FieldView | null>(null);
   const [samples, setSamples] = useState<number[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
@@ -149,7 +151,7 @@ export default function App() {
   };
 
   const load = useCallback(async () => {
-    if (!wallet) return;
+    if (!wallet || mode === "rush") return;
     setLoading(true);
     setError(null);
     try {
@@ -258,7 +260,7 @@ export default function App() {
     run(mode === "practice" ? "Generating a hidden goldfield…" : "Opening today's goldfield…", async () => {
       const { contract, address } = wallet!;
       if (mode === "practice") {
-        const tx = await contract.openSolo();
+        const tx = await send(contract, "openSolo");
         const rc = await tx.wait();
         for (const log of rc.logs) {
           try {
@@ -273,7 +275,7 @@ export default function App() {
           }
         }
       } else {
-        await (await contract.openDaily()).wait();
+        await (await send(contract, "openDaily")).wait();
         await waitFor(async () => (await contract.getField(await contract.todayId()))[0]);
       }
     });
@@ -283,7 +285,7 @@ export default function App() {
       const { contract, address } = wallet!;
       const enc = await encryptCell(address, cell);
       const before = field!.play?.drills ?? 0;
-      await (await contract.drill(field!.id, enc.handles[0], enc.inputProof)).wait();
+      await (await send(contract, "drill", field!.id, enc.handles[0], enc.inputProof)).wait();
       const next = [...samples, cell];
       saveSamples(field!.id, address, next);
       setSamples(next);
@@ -294,13 +296,13 @@ export default function App() {
     run(`Encrypting and staking your claim on ${cellName(cell)}…`, async () => {
       const { contract, address } = wallet!;
       const enc = await encryptCell(address, cell);
-      await (await contract.stake(field!.id, enc.handles[0], enc.inputProof)).wait();
+      await (await send(contract, "stake", field!.id, enc.handles[0], enc.inputProof)).wait();
       await waitFor(async () => (await contract.getPlay(field!.id, address))[1]);
     });
 
   const reveal = () =>
     run("Revealing the full map…", async () => {
-      await (await wallet!.contract.revealField(field!.id)).wait();
+      await (await send(wallet!.contract, "revealField", field!.id)).wait();
       await waitFor(async () => (await wallet!.contract.getField(field!.id))[1]);
     });
 
@@ -349,9 +351,9 @@ export default function App() {
         </div>
         {wallet && (
           <nav className="tabs">
-            {(["today", "yesterday", "practice"] as Mode[]).map((m) => (
+            {(["rush", "today", "practice", "yesterday"] as Mode[]).map((m) => (
               <button key={m} className={mode === m ? "tab on" : "tab"} onClick={() => setMode(m)} disabled={!!busy}>
-                {m === "today" ? "Today" : m === "yesterday" ? "Yesterday" : "Practice"}
+                {m === "rush" ? "Match" : m === "today" ? "Daily" : m === "yesterday" ? "Yesterday" : "Practice"}
               </button>
             ))}
           </nav>
@@ -364,6 +366,8 @@ export default function App() {
 
       {!wallet ? (
         <Intro onConnect={connect} busy={!!busy} hasWallet={hasWallet} />
+      ) : mode === "rush" ? (
+        <Rush wallet={wallet} />
       ) : (
         <>
           <main className="game">
@@ -599,28 +603,28 @@ function Intro({ onConnect, busy, hasWallet }: { onConnect: () => void; busy: bo
   return (
     <section className="title">
       <div className="title-copy">
-        <p className="kicker">a daily prospecting game on zama fhe</p>
+        <p className="kicker">a sealed-move prospecting game on zama fhe</p>
         <h2>
           The gold is onchain.
           <br />
           <span>Nobody can see it.</span>
         </h2>
         <p className="lede">
-          Every day a hidden 6×6 goldfield is generated with encrypted randomness. Not the players, not the deployer: nobody knows
-          where the gold is. Read the ground, stake one claim, top the board.
+          A hidden 6×6 goldfield is generated onchain with encrypted randomness. Nobody knows where the gold is, not even the deployer.
+          2–4 prospectors, 4 rounds, one sealed move each round. Read the ground, read your rivals, claim before they do.
         </p>
         <div className="steps">
           <div>
             <b>1 · Sample</b>
-            <span>Up to 4 core samples. Only you can read them.</span>
+            <span>Only you see the grade. Rivals only see that you moved.</span>
           </div>
           <div>
-            <b>2 · Stake</b>
-            <span>One sealed claim. Nobody can copy you.</span>
+            <b>2 · Claim</b>
+            <span>Two sealed claims. Nobody knows where.</span>
           </div>
           <div>
-            <b>3 · Reveal</b>
-            <span>The map goes public. Every score is checkable.</span>
+            <b>3 · Bust</b>
+            <span>Same cell claimed twice pays nobody. Then it all goes public.</span>
           </div>
         </div>
         {hasWallet ? (

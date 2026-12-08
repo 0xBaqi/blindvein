@@ -49,13 +49,14 @@ const config: HardhatUserConfig = {
     },
     sepolia: {
       accounts: process.env.DEPLOYER_PRIVATE_KEY
-        ? [process.env.DEPLOYER_PRIVATE_KEY]
+        ? process.env.DEPLOYER_PRIVATE_KEY.split(",")
         : {
             mnemonic: MNEMONIC,
             path: "m/44'/60'/0'/0/",
             count: 10,
           },
       chainId: 11155111,
+      gasMultiplier: 1.4,
       gasPrice: process.env.SEPOLIA_GAS_PRICE ? Number(process.env.SEPOLIA_GAS_PRICE) : "auto",
       url: process.env.SEPOLIA_RPC_URL || `https://sepolia.infura.io/v3/${INFURA_API_KEY}`,
     },
