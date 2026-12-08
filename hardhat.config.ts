@@ -56,6 +56,7 @@ const config: HardhatUserConfig = {
             count: 10,
           },
       chainId: 11155111,
+      gasPrice: process.env.SEPOLIA_GAS_PRICE ? Number(process.env.SEPOLIA_GAS_PRICE) : "auto",
       url: process.env.SEPOLIA_RPC_URL || `https://sepolia.infura.io/v3/${INFURA_API_KEY}`,
     },
   },

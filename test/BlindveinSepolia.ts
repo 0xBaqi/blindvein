@@ -47,10 +47,14 @@ describe("BlindveinSepolia", function () {
       console.log("sampled", c);
     }
 
-    const play = await game.getPlay(fieldId, player.address);
+    const ZERO = "0x" + "0".repeat(64);
     const mine: number[] = [];
     for (let i = 0; i < cells.length; i++) {
-      const v = await retry(() => fhevm.userDecryptEuint(FhevmType.euint8, play.drillResults[i], addr, player));
+      const v = await retry(async () => {
+        const play = await game.getPlay(fieldId, player.address);
+        if (play.drillResults[i] === ZERO) throw new Error("state not yet visible");
+        return fhevm.userDecryptEuint(FhevmType.euint8, play.drillResults[i], addr, player);
+      });
       mine.push(Number(v));
     }
     console.log("my samples", mine);
@@ -60,8 +64,13 @@ describe("BlindveinSepolia", function () {
     await (await game.connect(player).stake(fieldId, input.handles[0], input.inputProof)).wait();
     console.log("staked", best);
 
-    const after = await game.getPlay(fieldId, player.address);
-    const score = Number(await retry(() => fhevm.publicDecryptEuint(FhevmType.euint8, after.score)));
+    const score = Number(
+      await retry(async () => {
+        const after = await game.getPlay(fieldId, player.address);
+        if (after.score === ZERO) throw new Error("state not yet visible");
+        return fhevm.publicDecryptEuint(FhevmType.euint8, after.score);
+      }),
+    );
     const handles = await game.getCells(fieldId);
     const map: number[] = [];
     for (const h of handles) map.push(Number(await retry(() => fhevm.publicDecryptEuint(FhevmType.euint8, h))));

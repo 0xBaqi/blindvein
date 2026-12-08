@@ -81,6 +81,19 @@ function savePractice(addr: string, id: bigint) {
   }
 }
 
+/** Public RPCs can lag a block behind; poll until the new state is visible. */
+async function waitFor(check: () => Promise<boolean>, timeoutMs = 45000) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    try {
+      if (await check()) return;
+    } catch {
+      /* keep polling */
+    }
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const cellName = (i: number) => `${"ABCDEF"[i % SIZE]}${Math.floor(i / SIZE) + 1}`;
 
@@ -237,13 +250,18 @@ export default function App() {
         for (const log of rc.logs) {
           try {
             const parsed = contract.interface.parseLog(log);
-            if (parsed?.name === "FieldOpened") savePractice(address, parsed.args[0] as bigint);
+            if (parsed?.name === "FieldOpened") {
+              const id = parsed.args[0] as bigint;
+              savePractice(address, id);
+              await waitFor(async () => (await contract.getField(id))[0]);
+            }
           } catch {
             /* other logs */
           }
         }
       } else {
         await (await contract.openDaily()).wait();
+        await waitFor(async () => (await contract.getField(await contract.todayId()))[0]);
       }
     });
 
@@ -251,10 +269,12 @@ export default function App() {
     run(`Encrypting and drilling ${cellName(cell)}…`, async () => {
       const { contract, address } = wallet!;
       const enc = await encryptCell(address, cell);
+      const before = field!.play?.drills ?? 0;
       await (await contract.drill(field!.id, enc.handles[0], enc.inputProof)).wait();
       const next = [...samples, cell];
       saveSamples(field!.id, address, next);
       setSamples(next);
+      await waitFor(async () => Number((await contract.getPlay(field!.id, address))[0]) > before);
     });
 
   const stakeClaim = (cell: number) =>
@@ -262,11 +282,13 @@ export default function App() {
       const { contract, address } = wallet!;
       const enc = await encryptCell(address, cell);
       await (await contract.stake(field!.id, enc.handles[0], enc.inputProof)).wait();
+      await waitFor(async () => (await contract.getPlay(field!.id, address))[1]);
     });
 
   const reveal = () =>
     run("Revealing the full map…", async () => {
       await (await wallet!.contract.revealField(field!.id)).wait();
+      await waitFor(async () => (await wallet!.contract.getField(field!.id))[1]);
     });
 
   // Per-cell knowledge for rendering

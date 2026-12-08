@@ -167,5 +167,6 @@ export function friendlyError(e: unknown): string {
   };
   if (name && known[name]) return known[name];
   const msg = err?.shortMessage || err?.message || String(e);
+  if (/insufficient funds/i.test(msg)) return "Not enough Sepolia ETH for gas. Grab some free test ETH from a Sepolia faucet, then try again.";
   return msg.length > 220 ? msg.slice(0, 220) + "…" : msg;
 }
