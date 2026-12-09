@@ -1,0 +1,56 @@
+import { type Player, encryptMove, isSet, readGame, sendTx, userDecrypt } from "./chain";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const CELLS = 36;
+export const SIZE = 6;
+export const CLAIM_MARK = 255;
+export const CLAIM_FEE = 6;
+export const MAX_GRADE = 17;
+
+export const cellName = (i: number) => `${"ABCDEF"[i % SIZE]}${Math.floor(i / SIZE) + 1}`;
+export const patchOf = (i: number) => Math.floor(Math.floor(i / SIZE) / 2) * 3 + Math.floor((i % SIZE) / 2);
+export const patchCells = (p: number) => {
+  const r0 = Math.floor(p / 3) * 2;
+  const c0 = (p % 3) * 2;
+  return [r0 * SIZE + c0, r0 * SIZE + c0 + 1, (r0 + 1) * SIZE + c0, (r0 + 1) * SIZE + c0 + 1];
+};
+
+/**
+ * Encrypt and send one sealed move, wait for it to land, and (for samples) decrypt the private result.
+ * `onStage` reports progress for the UI.
+ */
+export async function playMove(
+  p: Player,
+  matchId: bigint,
+  seat: number,
+  cell: number,
+  claim: boolean,
+  onStage?: (s: "encrypting" | "sending" | "confirming" | "decrypting") => void,
+): Promise<{ grade: number | null }> {
+  onStage?.("encrypting");
+  const enc = await encryptMove(p.address, cell, claim);
+  onStage?.("sending");
+  const tx = await sendTx(p, "move", matchId, enc.handles[0], enc.handles[1], enc.inputProof);
+  onStage?.("confirming");
+  const rc = await tx.wait();
+  let idx = -1;
+  for (const log of rc.logs) {
+    try {
+      const parsed = p.game.interface.parseLog(log);
+      if (parsed?.name === "Moved") idx = Number(parsed.args[2]);
+    } catch {
+      /* other logs */
+    }
+  }
+  if (claim) return { grade: null };
+  onStage?.("decrypting");
+  let handle = "";
+  for (let i = 0; i < 20 && !isSet(handle); i++) {
+    const results = (await readGame.getResults(matchId, seat)) as string[];
+    if (idx >= 0 && idx < results.length) handle = results[idx];
+    if (!isSet(handle)) await sleep(1500);
+  }
+  const res = await userDecrypt(p, [handle]);
+  const v = res.get(handle.toLowerCase());
+  return { grade: v === undefined || v === CLAIM_MARK ? null : v };
+}

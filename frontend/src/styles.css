@@ -218,6 +218,36 @@ button.cell:hover:not(:disabled) { transform: translateY(-2px); border-color: va
 .demo-static .cell { opacity: 0.7; }
 .rush-home .board-wrap { opacity: 0.9; }
 
+/* ───────── v3 game ───────── */
+a.brand { color: inherit; text-decoration: none; }
+.cta { display: flex; gap: 12px; flex-wrap: wrap; }
+.cta .btn.play { flex: 1; min-width: 200px; max-width: 280px; }
+.btn.ghost { background: transparent; border-color: var(--gold-deep); color: var(--gold); box-shadow: 0 4px 0 #2a2216; }
+.title .join { max-width: 572px; }
+.clock { display: flex; align-items: baseline; justify-content: space-between; padding: 8px 14px; background: var(--rock); border: 1px solid var(--line); border-radius: 14px; margin-left: 26px; }
+.clock span { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.12em; }
+.clock b { font-size: clamp(1.6rem, 3.5vh, 2.4rem); font-variant-numeric: tabular-nums; color: var(--gold); }
+.clock.hurry b { color: var(--bad); animation: blink 1s infinite; }
+.actionbar { display: flex; align-items: center; gap: 10px; margin-left: 26px; min-height: 58px; }
+.actionbar p { color: var(--muted); margin: 0; }
+.actionbar .btn { width: auto; flex: 1; margin-top: 0; }
+.cellname { font-weight: 700; font-size: 1.2rem; min-width: 70px; }
+.cellname small { color: var(--gold); font-weight: 500; }
+.cell.pending { border-color: var(--gold); }
+.cell.pending i { animation: blink 0.8s infinite; }
+.setup { list-style: none; padding: 0; margin: 14px 0 4px; display: flex; flex-direction: column; gap: 8px; max-width: 420px; }
+.setup li { display: flex; gap: 10px; align-items: center; color: var(--muted); }
+.setup li.on { color: var(--text); font-weight: 700; }
+.setup li.done { color: var(--ok); }
+.setup li span { width: 18px; display: inline-grid; place-items: center; }
+.spin { width: 14px; height: 14px; border: 2px solid var(--gold); border-right-color: transparent; border-radius: 50%; display: inline-block; animation: rot 0.8s linear infinite; }
+@keyframes rot { to { transform: rotate(360deg); } }
+.again { display: flex; gap: 10px; }
+.again .btn { flex: 1; }
+.wallet { padding: 0 4px; }
+.samples li.failed b { color: var(--bad); }
+.result { margin: 12px 0 0; }
+
 /* ───────── mobile ───────── */
 @media (max-width: 900px) {
   .brand p { display: none; }
@@ -233,5 +263,7 @@ button.cell:hover:not(:disabled) { transform: translateY(-2px); border-color: va
 
   .game { grid-template-columns: 1fr; padding: 12px; }
   .board-wrap { width: 100%; min-width: 0; }
+  .clock, .actionbar { margin-left: 0; }
+  .actionbar { position: sticky; bottom: 0; background: rgba(11,10,8,0.92); padding: 8px 0; z-index: 4; }
   .panel { max-height: none; overflow: visible; }
 }

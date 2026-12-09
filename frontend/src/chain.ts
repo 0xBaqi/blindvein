@@ -1,59 +1,87 @@
-import { BrowserProvider, Contract, JsonRpcSigner } from "ethers";
+import { Contract, JsonRpcProvider, NonceManager, Wallet, formatEther, parseEther, parseUnits } from "ethers";
 import { initSDK, createInstance, SepoliaConfig, type FhevmInstance } from "@zama-fhe/relayer-sdk/web";
-import abi from "./abi.json";
-import rushAbi from "./rushAbi.json";
+import abi from "./matchAbi.json";
 
-export const CONTRACT_ADDRESS = (import.meta.env.VITE_CONTRACT_ADDRESS as string) || "";
-export const RUSH_ADDRESS = (import.meta.env.VITE_RUSH_ADDRESS as string) || "";
-export const SEPOLIA_CHAIN_ID = 11155111;
-const SEPOLIA_HEX = "0xaa36a7";
+export const MATCH_ADDRESS = (import.meta.env.VITE_MATCH_ADDRESS as string) || "";
+export const RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com";
+export const FAUCET_URL = "https://cloud.google.com/application/web3/faucet/ethereum/sepolia";
+export const provider = new JsonRpcProvider(RPC_URL, 11155111, { staticNetwork: true });
+export const readGame = new Contract(MATCH_ADDRESS, abi, provider);
 
-type Eip1193 = {
-  request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
-  on?: (event: string, cb: (...args: unknown[]) => void) => void;
-};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export function getEthereum(): Eip1193 | null {
-  return ((window as unknown as { ethereum?: Eip1193 }).ethereum ?? null) as Eip1193 | null;
-}
+// ───────────── session wallets ─────────────
+// Each browser gets a throwaway Sepolia wallet that signs moves instantly (no pop-ups).
+// "me" is the player; "bot" is the practice opponent. Testnet only.
 
-export async function connectWallet(): Promise<{ signer: JsonRpcSigner; address: string; contract: Contract; rush: Contract }> {
-  const eth = getEthereum();
-  if (!eth) throw new Error("No wallet found. Install MetaMask or Rabby, then reload.");
-  await eth.request({ method: "eth_requestAccounts" });
+export type Player = { address: string; wallet: Wallet; signer: NonceManager; game: Contract };
+
+const players = new Map<string, Player>();
+
+export function getPlayer(slot: "me" | "bot"): Player {
+  const cached = players.get(slot);
+  if (cached) return cached;
+  const key = `blindvein:session:${slot}`;
+  let pk: string | null = null;
   try {
-    await eth.request({ method: "wallet_switchEthereumChain", params: [{ chainId: SEPOLIA_HEX }] });
-  } catch (e) {
-    if ((e as { code?: number }).code === 4902) {
-      await eth.request({
-        method: "wallet_addEthereumChain",
-        params: [
-          {
-            chainId: SEPOLIA_HEX,
-            chainName: "Sepolia",
-            nativeCurrency: { name: "Sepolia ETH", symbol: "ETH", decimals: 18 },
-            rpcUrls: ["https://ethereum-sepolia-rpc.publicnode.com"],
-            blockExplorerUrls: ["https://sepolia.etherscan.io"],
-          },
-        ],
-      });
-    } else {
-      throw e;
+    pk = localStorage.getItem(key);
+  } catch {
+    /* storage unavailable */
+  }
+  const wallet = pk ? new Wallet(pk, provider) : new Wallet(Wallet.createRandom().privateKey, provider);
+  if (!pk) {
+    try {
+      localStorage.setItem(key, wallet.privateKey);
+    } catch {
+      /* the session just won't persist across reloads */
     }
   }
-  const provider = new BrowserProvider(eth as never);
-  const signer = await provider.getSigner();
-  const address = await signer.getAddress();
-  const contract = new Contract(CONTRACT_ADDRESS, abi, signer);
-  const rush = new Contract(RUSH_ADDRESS || CONTRACT_ADDRESS, rushAbi, signer);
-  return { signer, address, contract, rush };
+  const signer = new NonceManager(wallet);
+  const p: Player = { address: wallet.address, wallet, signer, game: new Contract(MATCH_ADDRESS, abi, signer) };
+  players.set(slot, p);
+  return p;
 }
 
-/** FHE calls are under-estimated by some RPCs; send with a 40% gas buffer. */
-export async function send(contract: Contract, method: string, ...args: unknown[]) {
-  const fn = contract.getFunction(method);
-  const est: bigint = await fn.estimateGas(...args);
-  return fn(...args, { gasLimit: (est * 14n) / 10n });
+export async function balanceOf(address: string): Promise<string> {
+  return formatEther(await provider.getBalance(address));
+}
+
+const MIN_BALANCE = parseEther("0.0003");
+
+/** Ask the sponsor to top up a session wallet if it's low, then wait until the ETH lands. */
+export async function ensureFunded(address: string): Promise<void> {
+  if ((await provider.getBalance(address)) >= MIN_BALANCE) return;
+  const r = await fetch("/api/fund", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ address }),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Sponsor error (${r.status})`);
+  for (let i = 0; i < 30; i++) {
+    if ((await provider.getBalance(address)) >= MIN_BALANCE) return;
+    await sleep(2000);
+  }
+  throw new Error("Funding is taking longer than usual. Try again in a minute.");
+}
+
+/** Send a contract call from a session wallet: 40% gas buffer, low tip (Sepolia is cheap). */
+export async function sendTx(p: Player, method: string, ...args: unknown[]) {
+  const fn = p.game.getFunction(method);
+  try {
+    const est: bigint = await fn.estimateGas(...args);
+    const block = await provider.getBlock("latest");
+    const base = block?.baseFeePerGas ?? parseUnits("1", "gwei");
+    const tip = parseUnits("0.02", "gwei");
+    return await fn(...args, {
+      gasLimit: (est * 14n) / 10n,
+      maxPriorityFeePerGas: tip,
+      maxFeePerGas: base * 2n + tip,
+    });
+  } catch (e) {
+    p.signer.reset(); // resync nonce after a failed send
+    throw e;
+  }
 }
 
 // ───────────── FHE ─────────────
@@ -64,26 +92,32 @@ export function getFhe(): Promise<FhevmInstance> {
   if (!instancePromise) {
     instancePromise = (async () => {
       await initSDK();
-      return createInstance({ ...SepoliaConfig, network: getEthereum() as never });
+      return createInstance({ ...SepoliaConfig, network: RPC_URL });
     })();
     instancePromise.catch(() => (instancePromise = null));
   }
   return instancePromise;
 }
 
-export async function encryptMove(user: string, cell: number, claim: boolean) {
-  const fhe = await getFhe();
-  const input = fhe.createEncryptedInput(RUSH_ADDRESS, user);
-  input.add8(cell);
-  input.addBool(claim);
-  return input.encrypt();
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`${label} timed out`)), ms))]);
 }
 
-export async function encryptCell(user: string, cell: number) {
+/** Encrypt (cell, isClaim) for the match contract. Retries: the relayer occasionally hangs. */
+export async function encryptMove(user: string, cell: number, claim: boolean) {
   const fhe = await getFhe();
-  const input = fhe.createEncryptedInput(CONTRACT_ADDRESS, user);
-  input.add8(cell);
-  return input.encrypt();
+  let last: unknown;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const input = fhe.createEncryptedInput(MATCH_ADDRESS, user);
+      input.add8(cell);
+      input.addBool(claim);
+      return await withTimeout(input.encrypt(), 25000, "Encryption");
+    } catch (e) {
+      last = e;
+    }
+  }
+  throw last;
 }
 
 const ZERO = "0x" + "0".repeat(64);
@@ -95,9 +129,6 @@ function pick(values: Record<string, unknown>, handle: string): unknown {
   return undefined;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** Ciphertexts are computed by the coprocessor a few seconds after a tx; retry until ready. */
 async function withRetry<T>(fn: () => Promise<T>, tries = 12): Promise<T> {
   let last: unknown;
   for (let i = 0; i < tries; i++) {
@@ -105,68 +136,66 @@ async function withRetry<T>(fn: () => Promise<T>, tries = 12): Promise<T> {
       return await fn();
     } catch (e) {
       last = e;
-      await sleep(Math.min(2000 + i * 1500, 8000));
+      await sleep(Math.min(1500 + i * 1500, 8000));
     }
   }
   throw last;
 }
 
-export async function publicDecrypt(handles: string[]): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  const todo = handles.filter(isSet);
+/** Decrypt public handles. Values come back as bigint (claim masks are 64-bit). */
+export async function publicDecrypt(handles: string[]): Promise<Map<string, bigint>> {
+  const out = new Map<string, bigint>();
+  const todo = [...new Set(handles.filter(isSet))];
   if (todo.length === 0) return out;
   const fhe = await getFhe();
   const res = await withRetry(() => fhe.publicDecrypt(todo));
   for (const h of todo) {
     const v = pick(res.clearValues as Record<string, unknown>, h);
-    if (v !== undefined) out.set(h.toLowerCase(), Number(v));
+    if (v !== undefined) out.set(h.toLowerCase(), BigInt(v as never));
   }
   return out;
 }
 
-function sessionContracts(): string[] {
-  return [CONTRACT_ADDRESS, RUSH_ADDRESS].filter(Boolean);
+type Session = { privateKey: string; publicKey: string; signature: string; start: number; days: number };
+const sessions = new Map<string, Promise<Session>>();
+
+function getSession(p: Player): Promise<Session> {
+  let s = sessions.get(p.address);
+  if (!s) {
+    s = (async () => {
+      const fhe = await getFhe();
+      const kp = fhe.generateKeypair();
+      const start = Math.floor(Date.now() / 1000);
+      const days = 1;
+      const eip712 = fhe.createEIP712(kp.publicKey, [MATCH_ADDRESS], start, days);
+      const signature = await p.wallet.signTypedData(
+        eip712.domain as never,
+        { UserDecryptRequestVerification: eip712.types.UserDecryptRequestVerification } as never,
+        eip712.message as never,
+      );
+      return { privateKey: kp.privateKey, publicKey: kp.publicKey, signature, start, days };
+    })();
+    s.catch(() => sessions.delete(p.address));
+    sessions.set(p.address, s);
+  }
+  return s;
 }
 
-type Session = { address: string; privateKey: string; publicKey: string; signature: string; start: number; days: number };
-let session: Session | null = null;
-
-/** One wallet signature per session lets the player read their own samples. */
-async function getSession(signer: JsonRpcSigner, address: string): Promise<Session> {
-  if (session && session.address === address) return session;
-  const fhe = await getFhe();
-  const kp = fhe.generateKeypair();
-  const start = Math.floor(Date.now() / 1000);
-  const days = 1;
-  const eip712 = fhe.createEIP712(kp.publicKey, sessionContracts(), start, days);
-  const signature = await signer.signTypedData(
-    eip712.domain as never,
-    { UserDecryptRequestVerification: eip712.types.UserDecryptRequestVerification } as never,
-    eip712.message as never,
-  );
-  session = { address, privateKey: kp.privateKey, publicKey: kp.publicKey, signature, start, days };
-  return session;
-}
-
-export async function userDecrypt(
-  signer: JsonRpcSigner,
-  address: string,
-  handles: string[],
-  contractAddress: string = CONTRACT_ADDRESS,
-): Promise<Map<string, number>> {
+/** Decrypt handles only this player may read (their own samples). */
+export async function userDecrypt(p: Player, handles: string[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   const todo = handles.filter(isSet);
   if (todo.length === 0) return out;
   const fhe = await getFhe();
-  const s = await getSession(signer, address);
+  const s = await getSession(p);
   const res = await withRetry(() =>
     fhe.userDecrypt(
-      todo.map((handle) => ({ handle, contractAddress })),
+      todo.map((handle) => ({ handle, contractAddress: MATCH_ADDRESS })),
       s.privateKey,
       s.publicKey,
       s.signature.replace(/^0x/, ""),
-      sessionContracts(),
-      address,
+      [MATCH_ADDRESS],
+      p.address,
       s.start,
       s.days,
     ),
@@ -179,18 +208,9 @@ export async function userDecrypt(
 }
 
 export function friendlyError(e: unknown): string {
-  const err = e as { shortMessage?: string; message?: string; revert?: { name?: string }; code?: string | number };
-  if (err?.code === "ACTION_REJECTED" || err?.code === 4001) return "You rejected the request in your wallet.";
+  const err = e as { shortMessage?: string; message?: string; revert?: { name?: string } };
   const name = err?.revert?.name;
   const known: Record<string, string> = {
-    FieldMissing: "This goldfield hasn't been opened yet.",
-    FieldClosed: "This goldfield is closed.",
-    FieldStillOpen: "This goldfield is still open. It can be revealed after it closes.",
-    NotYourField: "This practice field belongs to someone else.",
-    AlreadyStaked: "You've already staked your claim on this field.",
-    NoDrillsLeft: "You've used all 4 core samples.",
-    AlreadyOpen: "Today's goldfield is already open.",
-    NotRevealed: "The map isn't revealed yet.",
     NoMatch: "That match doesn't exist.",
     WrongPhase: "The match isn't at that stage.",
     Full: "This match is full (4 players).",
@@ -198,11 +218,12 @@ export function friendlyError(e: unknown): string {
     NotHost: "Only the host can start the match.",
     NotEnoughPlayers: "You need at least 2 players to start.",
     NotPlayer: "You're not in this match.",
-    AlreadyMoved: "You've already moved this round.",
-    RoundStillOpen: "The round timer hasn't run out yet.",
+    TimeUp: "Time's up! That move didn't make it.",
+    StillRunning: "The match is still running.",
+    AlreadyScored: "Already scored.",
   };
   if (name && known[name]) return known[name];
   const msg = err?.shortMessage || err?.message || String(e);
-  if (/insufficient funds/i.test(msg)) return "Not enough Sepolia ETH for gas. Grab some free test ETH from a Sepolia faucet, then try again.";
-  return msg.length > 220 ? msg.slice(0, 220) + "…" : msg;
+  if (/insufficient funds/i.test(msg)) return "Your session wallet is out of test ETH. Tap “Top up” or use a faucet.";
+  return msg.length > 200 ? msg.slice(0, 200) + "…" : msg;
 }
