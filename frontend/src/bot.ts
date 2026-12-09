@@ -1,16 +1,24 @@
-import { type Player } from "./chain";
-import { CELLS, CLAIM_FEE, patchCells, patchOf, playMove } from "./moves";
+import { type Player, ensureFunded } from "./chain";
+import { playMove } from "./moves";
+import { type Brain, choose } from "./botBrain";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Moves the bot keeps in flight at once (sends share one nonce queue, so this is safe). */
+const LANES = 2;
+/** Average pause before each move, in ms. The main difficulty knob: lower is stronger. */
+const THINK_MS = 12000;
+/** Don't start a move this close to the end: it takes 10-20 s to land and would revert. */
+const CUTOFF_S = 20;
 
 /**
  * A practice opponent that runs in your browser with its own session wallet.
  * It plays by the same rules as you: it only knows what its own samples tell it.
+ * Strategy lives in botBrain.ts (pure, simulated offline).
  */
 export class Bot {
   private running = false;
-  private known = new Map<number, number>(); // cell -> grade (from its own samples)
-  private claimed = new Set<number>();
+  private brain: Brain = { known: new Map(), claimed: new Set(), pending: new Set() };
   moves = 0;
 
   constructor(
@@ -24,51 +32,43 @@ export class Bot {
   start() {
     if (this.running) return;
     this.running = true;
-    this.loop();
+    for (let lane = 0; lane < LANES; lane++) this.lane(lane);
   }
 
   stop() {
     this.running = false;
   }
 
-  private choose(): { cell: number; claim: boolean } {
-    // 1. Claim the best cell it has sampled, if it's clearly worth the fee.
-    const best = [...this.known.entries()]
-      .filter(([c, g]) => !this.claimed.has(c) && g >= CLAIM_FEE + 5)
-      .sort((a, b) => b[1] - a[1])[0];
-    if (best) return { cell: best[0], claim: true };
-
-    // 2. A rich sample suggests a rich patch: sometimes gamble on a neighbour.
-    for (const [c, g] of this.known) {
-      if (g >= 13) {
-        const n = patchCells(patchOf(c)).find((x) => !this.known.has(x) && !this.claimed.has(x));
-        if (n !== undefined && Math.random() < 0.5) return { cell: n, claim: true };
-      }
-    }
-
-    // 3. Otherwise explore: sample an untouched patch, else any unsampled cell.
-    const explored = new Set([...this.known.keys()].map(patchOf));
-    const fresh = Array.from({ length: CELLS }, (_, i) => i).filter((i) => !explored.has(patchOf(i)));
-    const pool = fresh.length ? fresh : Array.from({ length: CELLS }, (_, i) => i).filter((i) => !this.known.has(i));
-    const cell = pool[Math.floor(Math.random() * pool.length)] ?? Math.floor(Math.random() * CELLS);
-    return { cell, claim: false };
+  private timeLeft() {
+    return this.endsAt - Date.now() / 1000;
   }
 
-  private async loop() {
-    await sleep(2500 + Math.random() * 2500);
-    while (this.running && Date.now() / 1000 < this.endsAt - 12) {
-      const { cell, claim } = this.choose();
+  private async lane(lane: number) {
+    await sleep(2500 + lane * 4000 + Math.random() * 2500);
+    while (this.running && this.timeLeft() > CUTOFF_S) {
+      await sleep(THINK_MS * (0.6 + Math.random() * 0.8));
+      if (!this.running || this.timeLeft() <= CUTOFF_S) break;
+      const pick = choose(this.brain);
+      if (!pick) {
+        await sleep(3000);
+        continue;
+      }
+      const { cell, claim } = pick;
+      this.brain.pending.add(cell);
+      // Mark claims up front and keep them marked even on error: a timed-out claim may
+      // still land, and claiming the same cell twice would bust the bot's own claim.
+      if (claim) this.brain.claimed.add(cell);
       try {
-        if (claim) this.claimed.add(cell);
         const { grade } = await playMove(this.p, this.matchId, this.seat, cell, claim);
-        if (grade !== null) this.known.set(cell, grade);
+        if (grade !== null) this.brain.known.set(cell, grade);
         this.moves += 1;
         this.onMove();
+        if (this.moves % 4 === 0) ensureFunded(this.p.address).catch(() => undefined);
       } catch {
         await sleep(4000);
+      } finally {
+        this.brain.pending.delete(cell);
       }
-      await sleep(1500 + Math.random() * 3000);
     }
-    this.running = false;
   }
 }
