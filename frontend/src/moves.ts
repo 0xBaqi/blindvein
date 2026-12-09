@@ -1,4 +1,4 @@
-import { type Player, encryptMove, isSet, readGame, sendTx, userDecrypt } from "./chain";
+import { type Player, encryptMove, isSet, readGame, sendTx, userDecrypt, waitTx } from "./chain";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const CELLS = 36;
@@ -32,7 +32,7 @@ export async function playMove(
   onStage?.("sending");
   const tx = await sendTx(p, "move", matchId, enc.handles[0], enc.handles[1], enc.inputProof);
   onStage?.("confirming");
-  const rc = await tx.wait();
+  const rc = await waitTx(tx);
   let idx = -1;
   for (const log of rc.logs) {
     try {

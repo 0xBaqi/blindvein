@@ -19,7 +19,7 @@ export default function App() {
       <footer>
         <span>Built on Zama FHEVM · Sepolia</span>
         {MATCH_ADDRESS && (
-          <a href={`https://sepolia.etherscan.io/address/${MATCH_ADDRESS}#code`} target="_blank" rel="noreferrer">
+          <a href={`https://eth-sepolia.blockscout.com/address/${MATCH_ADDRESS}?tab=contract`} target="_blank" rel="noreferrer">
             Verified contract
           </a>
         )}

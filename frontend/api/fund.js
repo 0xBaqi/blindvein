@@ -3,8 +3,8 @@
 import { JsonRpcProvider, Wallet, parseEther, parseUnits, isAddress } from "ethers";
 
 const RPC = process.env.SEPOLIA_RPC_URL || "https://ethereum-sepolia-rpc.publicnode.com";
-const TOP_UP = parseEther("0.001");
-const MIN_BALANCE = parseEther("0.0004");
+const TOP_UP = parseEther("0.002");
+const MIN_BALANCE = parseEther("0.0005");
 const PER_IP_PER_HOUR = 8;
 
 const hits = new Map(); // ip -> timestamps (per warm instance; good enough for a testnet faucet)
@@ -39,7 +39,7 @@ export default async function handler(req, res) {
     const sponsor = new Wallet(key, provider);
     const block = await provider.getBlock("latest");
     const base = block?.baseFeePerGas ?? parseUnits("1", "gwei");
-    const tip = parseUnits("0.02", "gwei");
+    const tip = parseUnits("0.003", "gwei");
     const tx = await sponsor.sendTransaction({
       to: address,
       value: TOP_UP,

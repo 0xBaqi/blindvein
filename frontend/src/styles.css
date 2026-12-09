@@ -87,10 +87,10 @@ footer { display: flex; gap: 16px; justify-content: center; color: var(--muted);
   padding: clamp(20px, 4vw, 56px) clamp(16px, 5vw, 80px);
 }
 .kicker { text-transform: uppercase; letter-spacing: 0.18em; font-size: 0.75rem; color: var(--gold); margin: 0 0 14px; }
-.title h2 { font-size: clamp(2.2rem, 5.2vw, 4.6rem); line-height: 1.02; margin: 0 0 18px; letter-spacing: -0.02em; }
+.title h2 { font-size: clamp(2.1rem, 3.9vw, 3.7rem); line-height: 1.02; margin: 0 0 18px; letter-spacing: -0.02em; }
 .title h2 span { color: var(--gold); }
-.lede { color: var(--muted); font-size: clamp(1rem, 1.3vw, 1.15rem); line-height: 1.55; max-width: 560px; margin: 0 0 24px; }
-.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 640px; margin-bottom: 26px; }
+.lede { color: var(--muted); font-size: clamp(1rem, 1.2vw, 1.1rem); line-height: 1.5; max-width: 580px; margin: 0 0 18px; }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 640px; margin-bottom: 20px; }
 .steps div { background: rgba(26, 23, 20, 0.85); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 4px; }
 .steps b { color: var(--gold); font-size: 0.9rem; }
 .steps span { color: var(--muted); font-size: 0.85rem; line-height: 1.4; }
@@ -258,7 +258,7 @@ a.brand { color: inherit; text-decoration: none; }
   .title { grid-template-columns: 1fr; align-content: start; gap: 22px; padding-top: 18px; }
   .title-board { order: -1; width: min(100%, calc(100dvh - 430px)); min-width: 260px; justify-self: center; }
   .steps { grid-template-columns: 1fr; order: 5; margin: 18px 0 0; }
-  .btn.play { max-width: none; }
+  .btn.play, .cta .btn.play { max-width: none; }
   .title-copy .btn.play, .title-copy .nowallet { order: 4; }
 
   .game { grid-template-columns: 1fr; padding: 12px; }

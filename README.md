@@ -6,23 +6,51 @@ Blindvein is a prospecting game built on [Zama's FHEVM](https://docs.zama.org/pr
 
 Built for the Zama Developer Program Mainnet Season 5: Confidential Gaming.
 
-- **Play:** https://blindvein.baronal.xyz
-- **Rush (matches), Sepolia:** [`0xFA2a4692A224821e85bC8C360b23d228B577A532`](https://sepolia.etherscan.io/address/0xFA2a4692A224821e85bC8C360b23d228B577A532)
-- **Daily + Practice, Sepolia:** [`0x008c072258f2Eb7115b79A69CA9bB945DC5da171`](https://sepolia.etherscan.io/address/0x008c072258f2Eb7115b79A69CA9bB945DC5da171)
+- **Play:** https://blindvein.baronal.xyz (no wallet needed)
+- **Game contract (Sepolia, verified):** [`0x00bAD854a36aD5779D6FBF3c226a657482408A59`](https://eth-sepolia.blockscout.com/address/0x00bAD854a36aD5779D6FBF3c226a657482408A59?tab=contract) · [Sourcify](https://repo.sourcify.dev/11155111/0x00bAD854a36aD5779D6FBF3c226a657482408A59)
 
-## Rush: 2–4 player matches
+## How a match works
 
-The main mode. One hidden goldfield, 2–4 prospectors, 4 rounds.
+A hidden 6×6 goldfield, 2–4 prospectors, **4 minutes on the clock**. Everyone plays at their own pace, with no turns:
 
-- Every round, **every player makes one sealed move at the same time**: **Sample** a cell (only you learn its grade) or **Claim** a cell (max 2 per match).
-- Both *where* you moved and *what kind* of move it was are encrypted. Opponents only see "sealed ✓".
-- **A cell claimed more than once is busted** and pays nobody, including if you claim it twice yourself. Do you claim the patch you found, or is your rival sampling the same area?
-- After round 4, anyone calls `finalize()`. The contract compares **every claim with every other claim under encryption** (`FHE.eq` on two players' ciphertexts), zeroes collisions, totals scores, then makes the map, every claim and every score publicly decryptable. The app recomputes all scores from the public data and shows ✓.
-- Invite friends with a link (`?match=<id>`). Stalled rounds can be closed after 10 minutes (`closeRound`), and players who didn't move pass.
+- **Sample** a cell: you, and only you, learn its gold grade (0–17 g/t). Gold runs in 2×2 patches, so a rich sample hints at its neighbours.
+- **Claim** a cell: costs **6 gold**. At the end it pays the cell's grade, unless anyone else (or you, twice) claimed the same cell. Then it's **busted** and pays nobody, but the fee still counts.
+- **Score** = grades of cells only you claimed − 6 per claim (min 0).
 
-Why FHE: simultaneous sealed moves on a public chain need commit-reveal, where players must come back to reveal and a losing player can just refuse. Collision busting would also require revealing everyone's claims to compute it. Here the contract resolves collisions without any move ever being decrypted, and nobody (not the host, not the deployer) ever knows the map until the end.
+Every move is sealed: the cell and *whether it's a sample or a claim* are encrypted in your browser. Opponents only see your move count. Claiming blind loses money, claiming after sampling pays, and every claim is a bet on what your rivals found.
 
-Verified on Sepolia (match #2): both players claimed C3 (15 g/t), which busted for both. Remaining scores were 16 and 9, matching the revealed map.
+### No wallet needed
+
+- The site gives your browser a throwaway **session wallet**. Moves are signed instantly, with no pop-ups, and several can be in flight at once.
+- A small **sponsor** endpoint (`frontend/api/fund.js`) tops up session wallets with Sepolia ETH.
+- **Play vs bot** spins up a second session wallet in your browser that plays by the same rules. It only knows what its own samples tell it.
+- **Play with friends**: share the invite link (`?match=<id>`), and the host starts when 2–4 players are in.
+
+### Why this needs FHE
+
+- **A field nobody can see.** The map comes from `FHE.randEuint8` and stays encrypted. No player, deployer or server holds it.
+- **Private reads of shared state.** A sample selects from the encrypted map with an *encrypted* index (`FHE.eq` + `FHE.select` over 36 cells). Only the sampler gets ACL access to the result.
+- **Sealed claims, busted under encryption.** Each claim is an encrypted bit (`FHE.shl(1, cell)`, masked by the encrypted claim flag). The contract keeps encrypted `claimedOnce`/`claimedTwice` masks and updates them as claims arrive (`twice |= once & bit`). It finds collisions without ever decrypting a move.
+- **Encrypted scoring, public verification.** After the clock, `scoreSeat` computes each score under encryption. The last one makes the map, the busted mask, every player's claims and every score publicly decryptable, and the app recomputes every score from that public data (✓).
+
+On a public chain, the same game would need commit-reveal: players would have to come back to reveal, a losing player could just refuse, and collisions couldn't be computed without revealing everyone's claims.
+
+### Contract (`contracts/BlindveinMatch.sol`)
+
+| Function | What it does |
+| --- | --- |
+| `createMatch()` | Generates a hidden goldfield (encrypted randomness) and seats the host. |
+| `joinMatch(id)` / `startMatch(id)` | Lobby: up to 4 players; host starts with ≥2; the 4-minute clock begins. |
+| `move(id, encCell, encIsClaim, proof)` | A sealed move. Unlimited while the clock runs. |
+| `scoreSeat(id, seat)` | After the clock, anyone can score a seat. The last seat triggers the full public reveal. |
+
+Gas on Sepolia: about 3M to create, 1.5M per move, 3.8M to score a seat (8.6M for the last seat, which includes the reveal).
+
+Verified end to end on Sepolia through the live UI: a match vs the bot (match #6). I sampled E2 = 17 and B2 = 15 and claimed both: 32 − 12 = **20**. The bot claimed D3: 13 − 6 = **7**. The app's verify panel recomputed both scores from the public reveal.
+
+## Earlier modes (still in the repo)
+
+`contracts/Blindvein.sol` (daily shared field + solo practice) and `contracts/BlindveinRush.sol` (round-based matches) were the first two iterations. Playtesting showed rounds were too slow, so the live game is `BlindveinMatch`.
 
 ## Daily and Practice (solo)
 
@@ -81,7 +109,7 @@ Map generation: 9 hidden ore blocks (`randEuint8(8) × 2`), each covering a 2×2
 
 ```bash
 npm install
-npx hardhat test                      # mock FHEVM: 12 tests
+npx hardhat test                      # mock FHEVM: 17 tests
 # Sepolia end-to-end (opens a field, samples, stakes, verifies against the revealed map)
 DEPLOYER_PRIVATE_KEY=0x... SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com \
   npx hardhat test test/BlindveinSepolia.ts --network sepolia
@@ -92,10 +120,10 @@ Frontend (`frontend/`, React + Vite + `@zama-fhe/relayer-sdk`):
 ```bash
 cd frontend
 npm install
-VITE_CONTRACT_ADDRESS=0x008c072258f2Eb7115b79A69CA9bB945DC5da171 npm run dev
+VITE_MATCH_ADDRESS=0x00bAD854a36aD5779D6FBF3c226a657482408A59 npm run dev   # /api/fund needs SPONSOR_KEY (Vercel)
 ```
 
-You need a wallet on Sepolia with a little test ETH.
+Players need no wallet; the sponsor key funds session wallets.
 
 ## Tests
 

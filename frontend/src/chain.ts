@@ -1,4 +1,4 @@
-import { Contract, JsonRpcProvider, NonceManager, Wallet, formatEther, parseEther, parseUnits } from "ethers";
+import { Contract, JsonRpcProvider, Wallet, formatEther, parseEther, parseUnits, type TransactionResponse } from "ethers";
 import { initSDK, createInstance, SepoliaConfig, type FhevmInstance } from "@zama-fhe/relayer-sdk/web";
 import abi from "./matchAbi.json";
 
@@ -14,7 +14,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // Each browser gets a throwaway Sepolia wallet that signs moves instantly (no pop-ups).
 // "me" is the player; "bot" is the practice opponent. Testnet only.
 
-export type Player = { address: string; wallet: Wallet; signer: NonceManager; game: Contract };
+export type Player = { address: string; wallet: Wallet; game: Contract; queue: Promise<unknown>; nonce: number | null };
 
 const players = new Map<string, Player>();
 
@@ -36,8 +36,7 @@ export function getPlayer(slot: "me" | "bot"): Player {
       /* the session just won't persist across reloads */
     }
   }
-  const signer = new NonceManager(wallet);
-  const p: Player = { address: wallet.address, wallet, signer, game: new Contract(MATCH_ADDRESS, abi, signer) };
+  const p: Player = { address: wallet.address, wallet, game: new Contract(MATCH_ADDRESS, abi, wallet), queue: Promise.resolve(), nonce: null };
   players.set(slot, p);
   return p;
 }
@@ -46,7 +45,7 @@ export async function balanceOf(address: string): Promise<string> {
   return formatEther(await provider.getBalance(address));
 }
 
-const MIN_BALANCE = parseEther("0.0003");
+const MIN_BALANCE = parseEther("0.0005");
 
 /** Ask the sponsor to top up a session wallet if it's low, then wait until the ETH lands. */
 export async function ensureFunded(address: string): Promise<void> {
@@ -65,23 +64,49 @@ export async function ensureFunded(address: string): Promise<void> {
   throw new Error("Funding is taking longer than usual. Try again in a minute.");
 }
 
-/** Send a contract call from a session wallet: 40% gas buffer, low tip (Sepolia is cheap). */
-export async function sendTx(p: Player, method: string, ...args: unknown[]) {
-  const fn = p.game.getFunction(method);
-  try {
+/**
+ * Send a contract call from a session wallet. Sends are queued per wallet with an explicit,
+ * locally tracked nonce, so moves fired in parallel can never leave a nonce gap.
+ * 40% gas buffer; low tip (Sepolia is cheap).
+ */
+export function sendTx(p: Player, method: string, ...args: unknown[]): Promise<TransactionResponse> {
+  const run = async (): Promise<TransactionResponse> => {
+    const fn = p.game.getFunction(method);
     const est: bigint = await fn.estimateGas(...args);
     const block = await provider.getBlock("latest");
     const base = block?.baseFeePerGas ?? parseUnits("1", "gwei");
-    const tip = parseUnits("0.02", "gwei");
-    return await fn(...args, {
-      gasLimit: (est * 14n) / 10n,
-      maxPriorityFeePerGas: tip,
-      maxFeePerGas: base * 2n + tip,
-    });
-  } catch (e) {
-    p.signer.reset(); // resync nonce after a failed send
-    throw e;
-  }
+    const tip = parseUnits("0.003", "gwei");
+    const fees = { gasLimit: (est * 14n) / 10n, maxPriorityFeePerGas: tip, maxFeePerGas: base * 2n + tip };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (p.nonce === null) p.nonce = await provider.getTransactionCount(p.address, "pending");
+      try {
+        const tx: TransactionResponse = await fn(...args, { ...fees, nonce: p.nonce });
+        p.nonce += 1;
+        return tx;
+      } catch (e) {
+        const msg = String((e as { shortMessage?: string; message?: string })?.shortMessage || (e as Error)?.message || e);
+        if (attempt === 0 && /nonce|replacement|already known/i.test(msg)) {
+          p.nonce = null; // resync from the chain and retry once
+          continue;
+        }
+        throw e;
+      }
+    }
+    throw new Error("Couldn't send the transaction.");
+  };
+  const result = p.queue.then(run, run);
+  p.queue = result.catch(() => undefined);
+  return result;
+}
+
+/** Wait for a transaction, but never forever. */
+export async function waitTx(tx: TransactionResponse, timeoutMs = 120000) {
+  const rc = await Promise.race([
+    tx.wait(),
+    new Promise<null>((_, rej) => setTimeout(() => rej(new Error("Sepolia is slow: transaction not confirmed yet.")), timeoutMs)),
+  ]);
+  if (!rc || rc.status !== 1) throw new Error("Transaction failed.");
+  return rc;
 }
 
 // ───────────── FHE ─────────────
@@ -91,7 +116,9 @@ let instancePromise: Promise<FhevmInstance> | null = null;
 export function getFhe(): Promise<FhevmInstance> {
   if (!instancePromise) {
     instancePromise = (async () => {
-      await initSDK();
+      // Multi-threaded proof generation when the page is cross-origin isolated: faster, and the UI doesn't freeze.
+      const threads = typeof self !== "undefined" && self.crossOriginIsolated ? Math.max(2, Math.min(navigator.hardwareConcurrency || 4, 8)) : undefined;
+      await initSDK(threads ? { thread: threads } : undefined);
       return createInstance({ ...SepoliaConfig, network: RPC_URL });
     })();
     instancePromise.catch(() => (instancePromise = null));

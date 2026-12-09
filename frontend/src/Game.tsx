@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FAUCET_URL, balanceOf, ensureFunded, friendlyError, getFhe, getPlayer, publicDecrypt, readGame, sendTx } from "./chain";
+import { FAUCET_URL, balanceOf, ensureFunded, friendlyError, getFhe, getPlayer, publicDecrypt, readGame, sendTx, waitTx } from "./chain";
 import { Bot } from "./bot";
 import { CELLS, CLAIM_FEE, MAX_GRADE, cellName, playMove } from "./moves";
 
@@ -181,18 +181,22 @@ export default function Game() {
     setScoring(true);
     (async () => {
       try {
-        for (let s = 0; s < state.playerCount; s++) {
+        // Score every unscored seat. Reads can lag a block behind, so retry a few passes and skip errors
+        // (e.g. a seat someone else just scored); the last seat scored triggers the reveal.
+        for (let pass = 0; pass < 6; pass++) {
           const fresh = await readMatch(state.id);
-          if (!fresh || fresh.phase !== "Live") break;
-          if ((fresh.scoredMask & (1 << s)) !== 0) continue;
-          try {
-            const tx = await sendTx(me, "scoreSeat", state.id, s);
-            await tx.wait();
-          } catch (e) {
-            if (!/AlreadyScored|WrongPhase/.test(String((e as { revert?: { name?: string } })?.revert?.name))) throw e;
+          if (!fresh || fresh.phase === "Done") break;
+          for (let s = 0; s < fresh.playerCount; s++) {
+            if ((fresh.scoredMask & (1 << s)) !== 0) continue;
+            try {
+              await waitTx(await sendTx(me, "scoreSeat", state.id, s));
+            } catch {
+              /* already scored or transient: re-check on the next pass */
+            }
           }
+          await sleep(3000);
         }
-        await waitUntil(async () => (await readMatch(state.id))?.phase === "Done", 90000);
+        await waitUntil(async () => (await readMatch(state.id))?.phase === "Done", 120000);
         await refresh();
       } catch (e) {
         setError(friendlyError(e));
@@ -239,8 +243,7 @@ export default function Game() {
   };
 
   const createMatchTx = async (): Promise<bigint> => {
-    const tx = await sendTx(me, "createMatch");
-    const rc = await tx.wait();
+    const rc = await waitTx(await sendTx(me, "createMatch"));
     for (const log of rc.logs) {
       try {
         const p = me.game.interface.parseLog(log);
@@ -262,10 +265,10 @@ export default function Game() {
         const id = await createMatchTx();
         await waitUntil(async () => (await readMatch(id)) !== null);
         step(2);
-        await (await sendTx(botPlayer, "joinMatch", id)).wait();
+        await waitTx(await sendTx(botPlayer, "joinMatch", id));
         await waitUntil(async () => (await readMatch(id))?.playerCount === 2);
         step(3);
-        await (await sendTx(me, "startMatch", id)).wait();
+        await waitTx(await sendTx(me, "startMatch", id));
         await waitUntil(async () => (await readMatch(id))?.phase === "Live");
         bot.current?.stop();
         bot.current = null;
@@ -292,14 +295,14 @@ export default function Game() {
       step(0);
       await ensureFunded(me.address);
       step(1);
-      await (await sendTx(me, "joinMatch", state!.id)).wait();
+      await waitTx(await sendTx(me, "joinMatch", state!.id));
       await waitUntil(async () => (await readMatch(state!.id))?.players.some((p) => p.toLowerCase() === me.address.toLowerCase()) ?? false);
       await refresh();
     });
 
   const start = () =>
     runSetup(["Starting the 4-minute clock"], async () => {
-      await (await sendTx(me, "startMatch", state!.id)).wait();
+      await waitTx(await sendTx(me, "startMatch", state!.id));
       await waitUntil(async () => (await readMatch(state!.id))?.phase === "Live");
       await refresh();
     });
