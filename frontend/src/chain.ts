@@ -45,20 +45,28 @@ export async function balanceOf(address: string): Promise<string> {
   return formatEther(await provider.getBalance(address));
 }
 
-const MIN_BALANCE = parseEther("0.0005");
+const MIN_BALANCE = parseEther("0.0003"); // keep in step with api/fund.js
 
-/** Ask the sponsor to top up a session wallet if it's low, then wait until the ETH lands. */
-export async function ensureFunded(address: string): Promise<void> {
-  if ((await provider.getBalance(address)) >= MIN_BALANCE) return;
+/**
+ * Ask the sponsor to top up any of these session wallets that are low (one request for all of them, so
+ * the sponsor sends them in order), then wait until the ETH lands.
+ */
+export async function ensureFunded(...addresses: string[]): Promise<void> {
+  const low = async () => {
+    const bals = await Promise.all(addresses.map((a) => provider.getBalance(a)));
+    return addresses.filter((_, i) => bals[i] < MIN_BALANCE);
+  };
+  const need = await low();
+  if (need.length === 0) return;
   const r = await fetch("/api/fund", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ address }),
+    body: JSON.stringify({ addresses: need }),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `Sponsor error (${r.status})`);
-  for (let i = 0; i < 30; i++) {
-    if ((await provider.getBalance(address)) >= MIN_BALANCE) return;
+  for (let i = 0; i < 40; i++) {
+    if ((await low()).length === 0) return;
     await sleep(2000);
   }
   throw new Error("Funding is taking longer than usual. Try again in a minute.");

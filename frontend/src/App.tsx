@@ -1,7 +1,9 @@
 import Game from "./Game";
+import Stats from "./Stats";
 import { MATCH_ADDRESS } from "./chain";
 
 export default function App() {
+  const isStats = typeof window !== "undefined" && window.location.pathname.replace(/\/+$/, "") === "/stats";
   return (
     <div className="page">
       <header className="top">
@@ -15,17 +17,18 @@ export default function App() {
         <span className="addr ghost">Sepolia · Zama FHEVM</span>
       </header>
       {!MATCH_ADDRESS && <div className="note warn">Contract address not configured (VITE_MATCH_ADDRESS).</div>}
-      <Game />
+      {isStats ? <Stats /> : <Game />}
       <footer>
         <span>Built on Zama FHEVM · Sepolia</span>
         {MATCH_ADDRESS && (
-          <a href={`https://eth-sepolia.blockscout.com/address/${MATCH_ADDRESS}?tab=contract`} target="_blank" rel="noreferrer">
+          <a href={`https://sepolia.etherscan.io/address/${MATCH_ADDRESS}#code`} target="_blank" rel="noreferrer">
             Verified contract
           </a>
         )}
         <a href="https://github.com/0xBaqi/blindvein" target="_blank" rel="noreferrer">
           GitHub
         </a>
+        <a href="/stats">Match stats</a>
       </footer>
     </div>
   );

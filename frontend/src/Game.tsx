@@ -141,9 +141,11 @@ export default function Game() {
   const mySeat = state ? state.players.findIndex((p) => p.toLowerCase() === me.address.toLowerCase()) : -1;
   const botSeat = state ? state.players.findIndex((p) => p.toLowerCase() === botPlayer.address.toLowerCase()) : -1;
 
-  // Warm up the FHE SDK while the player reads the title screen.
+  // Warm up the FHE SDK while the player reads the title screen, and have the sponsor settle any
+  // match whose players left before it was scored.
   useEffect(() => {
     getFhe().catch(() => undefined);
+    fetch("/api/settle", { method: "POST" }).catch(() => undefined);
     balanceOf(me.address)
       .then(setBalance)
       .catch(() => undefined);
@@ -183,8 +185,9 @@ export default function Game() {
   useEffect(() => () => bot.current?.stop(), []);
 
   // When the clock runs out: score every seat (anyone can), then the contract reveals the field.
+  // Any viewer asks the sponsor, so a match whose players have left still finishes when someone looks.
   useEffect(() => {
-    if (!state || state.phase !== "Live" || now < state.endsAt + 2 || scoring || mySeat < 0) return;
+    if (!state || state.phase !== "Live" || now < state.endsAt + 2 || scoring) return;
     setScoring(true);
     (async () => {
       try {
@@ -198,6 +201,12 @@ export default function Game() {
           .then((r) => r.ok)
           .catch(() => false);
         if (sponsored) await waitUntil(async () => (await readMatch(state.id))?.phase === "Done", 75000).catch(() => undefined);
+        if (mySeat < 0) {
+          // Spectators can't send transactions; the sponsor (or the settlement sweep) finishes it.
+          await waitUntil(async () => (await readMatch(state.id))?.phase === "Done", 120000);
+          await refresh();
+          return;
+        }
         // Score every unscored seat. Reads can lag a block behind, so retry a few passes and skip errors
         // (e.g. a seat someone else just scored); the last seat scored triggers the reveal.
         for (let pass = 0; pass < 6; pass++) {
@@ -217,7 +226,8 @@ export default function Game() {
         await refresh();
       } catch (e) {
         setError(friendlyError(e));
-        setScoring(false);
+        // Try again in 30 s rather than on every tick.
+        setTimeout(() => setScoring(false), 30000);
       }
     })();
   }, [state, now, scoring, mySeat, me, refresh]);
@@ -277,7 +287,7 @@ export default function Game() {
       ["Funding your session wallets", "Generating a hidden goldfield", "Bot is joining", "Starting the 4-minute clock"],
       async (step) => {
         step(0);
-        await Promise.all([ensureFunded(me.address), ensureFunded(botPlayer.address)]);
+        await ensureFunded(me.address, botPlayer.address);
         step(1);
         const id = await createMatchTx();
         await waitUntil(async () => (await readMatch(id)) !== null);
