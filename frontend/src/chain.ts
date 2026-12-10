@@ -188,8 +188,11 @@ export function encryptMove(user: string, cell: number, claim: boolean, prio = 0
   });
 }
 
-/** Seconds before the end after which a sealed move would land too late. */
-export const LATE_MARGIN_S = 4;
+/**
+ * Seconds before the end after which a sealed move would land too late. A Sepolia block is ~12 s and
+ * the contract rejects a move mined in a block stamped at or after the end, so one block plus slack.
+ */
+export const LATE_MARGIN_S = 14;
 export function lateError() {
   const e = new Error("Missed the clock: this move couldn't land before time ran out.");
   e.name = "Late";

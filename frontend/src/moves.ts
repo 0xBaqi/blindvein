@@ -35,7 +35,11 @@ export async function playMove(
   onStage?.("sending");
   const tx = await sendTx(p, "move", matchId, enc.handles[0], enc.handles[1], enc.inputProof);
   onStage?.("confirming");
-  const rc = await waitTx(tx);
+  const rc = await waitTx(tx).catch((e) => {
+    // Mined in the block at the deadline: the contract said TimeUp. Report it as late, not broken.
+    if (opts.endsAt && Date.now() / 1000 > opts.endsAt - LATE_MARGIN_S) throw lateError();
+    throw e;
+  });
   let idx = -1;
   for (const log of rc.logs) {
     try {

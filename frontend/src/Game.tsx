@@ -7,7 +7,7 @@ const PHASES = ["Lobby", "Live", "Done"] as const;
 /** Moves a player can have on their way at once. Each one needs its own encryption proof. */
 const MAX_IN_FLIGHT = 3;
 /** No new moves in the last seconds: a move takes 10–30 s to seal and land, so it would miss the clock. */
-const LOCK_S = 15;
+const LOCK_S = 20;
 /** From here on, warn that a new move may not make it. */
 const WARN_S = 45;
 const SEAT_COLORS = ["#f0bd45", "#5ec8e5", "#ee7fa3", "#8fd36a"];
