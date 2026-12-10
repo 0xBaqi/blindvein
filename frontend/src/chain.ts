@@ -331,7 +331,8 @@ export function revertName(e: unknown): string | undefined {
  * Send a setup call and retry the failures that aren't the player's fault:
  * - the public RPC answers from several nodes, some a block behind, so the gas estimate can run against
  *   old state and revert with NoMatch / NotEnoughPlayers (`stale`);
- * - the transaction is mined but reverts because the block's FHE budget was used up (see revertedError).
+ * - the transaction is mined but reverts because the block's FHE budget was used up (see revertedError);
+ * - right after a top-up, a lagging node still sees a zero balance and refuses to estimate gas.
  * `done` lists errors that mean an earlier attempt already went through (e.g. AlreadyJoined).
  */
 export async function sendWhenSynced(
@@ -347,7 +348,10 @@ export async function sendWhenSynced(
     } catch (e) {
       const name = revertName(e);
       if (name && opts.done?.includes(name)) return null as unknown as TransactionReceipt;
-      const retryable = isReverted(e) || (!!name && !!opts.stale?.includes(name));
+      // A node that hasn't seen the sponsor's top-up yet estimates gas against a zero balance.
+      const msg = String((e as { info?: { error?: { message?: string } }; message?: string })?.info?.error?.message || (e as Error)?.message || "");
+      const staleBalance = !name && i < 4 && /exceeds allowance|insufficient funds/i.test(msg);
+      const retryable = isReverted(e) || staleBalance || (!!name && !!opts.stale?.includes(name));
       if (!retryable || i >= tries - 1) throw e;
       await sleep(isReverted(e) ? 1500 : 2500);
     }
