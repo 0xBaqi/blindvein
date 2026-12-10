@@ -270,7 +270,7 @@ export default function Game() {
   };
 
   const createMatchTx = async (): Promise<bigint> => {
-    const rc = await waitTx(await sendTx(me, "createMatch"));
+    const rc = await sendWhenSynced(me, "createMatch", [], { tries: 4 });
     for (const log of rc.logs) {
       try {
         const p = me.game.interface.parseLog(log);
@@ -295,7 +295,7 @@ export default function Game() {
         await sendWhenSynced(botPlayer, "joinMatch", [id], { stale: ["NoMatch"], done: ["AlreadyJoined"] });
         await waitUntil(async () => (await readMatch(id))?.playerCount === 2);
         step(3);
-        await sendWhenSynced(me, "startMatch", [id], { stale: ["NotEnoughPlayers"] });
+        await sendWhenSynced(me, "startMatch", [id], { stale: ["NotEnoughPlayers"], done: ["WrongPhase"] });
         await waitUntil(async () => (await readMatch(id))?.phase === "Live");
         bot.current?.stop();
         bot.current = null;
@@ -329,7 +329,7 @@ export default function Game() {
 
   const start = () =>
     runSetup(["Starting the 4-minute clock"], async () => {
-      await sendWhenSynced(me, "startMatch", [state!.id], { stale: ["NotEnoughPlayers"] });
+      await sendWhenSynced(me, "startMatch", [state!.id], { stale: ["NotEnoughPlayers"], done: ["WrongPhase"] });
       await waitUntil(async () => (await readMatch(state!.id))?.phase === "Live");
       await refresh();
     });

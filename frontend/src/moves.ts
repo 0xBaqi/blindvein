@@ -1,4 +1,4 @@
-import { LATE_MARGIN_S, type Player, encryptMove, isSet, lateError, readGame, sendTx, userDecrypt, waitTx } from "./chain";
+import { LATE_MARGIN_S, type Player, encryptMove, isReverted, isSet, lateError, readGame, sendTx, userDecrypt, waitTx } from "./chain";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const CELLS = 36;
@@ -32,14 +32,21 @@ export async function playMove(
   const enc = await encryptMove(p.address, cell, claim, opts.prio ?? 0, () => onStage?.("encrypting"), opts.endsAt);
   // A move sealed too close to the end would land after the clock and revert: don't send it.
   if (opts.endsAt && Date.now() / 1000 > opts.endsAt - LATE_MARGIN_S) throw lateError();
-  onStage?.("sending");
-  const tx = await sendTx(p, "move", matchId, enc.handles[0], enc.handles[1], enc.inputProof);
-  onStage?.("confirming");
-  const rc = await waitTx(tx).catch((e) => {
-    // Mined in the block at the deadline: the contract said TimeUp. Report it as late, not broken.
-    if (opts.endsAt && Date.now() / 1000 > opts.endsAt - LATE_MARGIN_S) throw lateError();
-    throw e;
-  });
+  let rc;
+  for (let attempt = 0; ; attempt++) {
+    onStage?.("sending");
+    const tx = await sendTx(p, "move", matchId, enc.handles[0], enc.handles[1], enc.inputProof);
+    onStage?.("confirming");
+    try {
+      rc = await waitTx(tx);
+      break;
+    } catch (e) {
+      // Mined in the block at the deadline: the contract said TimeUp. Report it as late, not broken.
+      if (opts.endsAt && Date.now() / 1000 > opts.endsAt - LATE_MARGIN_S) throw lateError();
+      // Reverted because the block's FHE budget ran out (other apps on Sepolia): send it again.
+      if (!isReverted(e) || attempt >= 2) throw e;
+    }
+  }
   let idx = -1;
   for (const log of rc.logs) {
     try {

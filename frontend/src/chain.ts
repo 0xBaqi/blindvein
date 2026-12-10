@@ -1,4 +1,4 @@
-import { Contract, JsonRpcProvider, Wallet, formatEther, parseEther, parseUnits, type TransactionResponse } from "ethers";
+import { Contract, JsonRpcProvider, Wallet, formatEther, parseEther, parseUnits, type TransactionReceipt, type TransactionResponse } from "ethers";
 import { initSDK, createInstance, SepoliaConfig, type FhevmInstance } from "@zama-fhe/relayer-sdk/web";
 import abi from "./matchAbi.json";
 
@@ -107,13 +107,25 @@ export function sendTx(p: Player, method: string, ...args: unknown[]): Promise<T
   return result;
 }
 
+/**
+ * A transaction that was mined but reverted. On Sepolia this happens to calls that pass in simulation when
+ * other apps' FHE work fills the block: FHEVM v0.13 caps FHE compute (HCU) per block across the whole
+ * network. Nothing changed onchain, so the same call can simply be sent again in a later block.
+ */
+export function revertedError() {
+  const e = new Error("Sepolia was busy and the transaction didn't go through.");
+  e.name = "Reverted";
+  return e;
+}
+export const isReverted = (e: unknown) => (e as Error)?.name === "Reverted";
+
 /** Wait for a transaction, but never forever. */
 export async function waitTx(tx: TransactionResponse, timeoutMs = 120000) {
   const rc = await Promise.race([
     tx.wait(),
     new Promise<null>((_, rej) => setTimeout(() => rej(new Error("Sepolia is slow: transaction not confirmed yet.")), timeoutMs)),
   ]);
-  if (!rc || rc.status !== 1) throw new Error("Transaction failed.");
+  if (!rc || rc.status !== 1) throw revertedError();
   return rc;
 }
 
@@ -316,27 +328,28 @@ export function revertName(e: unknown): string | undefined {
 }
 
 /**
- * Send a call that depends on a transaction that just landed (join after create, start after join).
- * The public RPC answers from several nodes, some a block behind, so the gas estimate can run against
- * old state and revert with NoMatch / NotEnoughPlayers. Those are retried; anything else is thrown.
+ * Send a setup call and retry the failures that aren't the player's fault:
+ * - the public RPC answers from several nodes, some a block behind, so the gas estimate can run against
+ *   old state and revert with NoMatch / NotEnoughPlayers (`stale`);
+ * - the transaction is mined but reverts because the block's FHE budget was used up (see revertedError).
  * `done` lists errors that mean an earlier attempt already went through (e.g. AlreadyJoined).
  */
 export async function sendWhenSynced(
   p: Player,
   method: string,
   args: unknown[],
-  opts: { stale: string[]; done?: string[]; tries?: number },
-): Promise<void> {
+  opts: { stale?: string[]; done?: string[]; tries?: number } = {},
+): Promise<TransactionReceipt> {
   const tries = opts.tries ?? 8;
   for (let i = 0; ; i++) {
     try {
-      await waitTx(await sendTx(p, method, ...args));
-      return;
+      return await waitTx(await sendTx(p, method, ...args));
     } catch (e) {
       const name = revertName(e);
-      if (name && opts.done?.includes(name)) return;
-      if (!name || !opts.stale.includes(name) || i >= tries - 1) throw e;
-      await sleep(2500);
+      if (name && opts.done?.includes(name)) return null as unknown as TransactionReceipt;
+      const retryable = isReverted(e) || (!!name && !!opts.stale?.includes(name));
+      if (!retryable || i >= tries - 1) throw e;
+      await sleep(isReverted(e) ? 1500 : 2500);
     }
   }
 }
