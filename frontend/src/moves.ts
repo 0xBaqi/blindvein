@@ -17,7 +17,7 @@ export const patchCells = (p: number) => {
 
 /**
  * Encrypt and send one sealed move, wait for it to land, and (for samples) decrypt the private result.
- * `onStage` reports progress for the UI.
+ * `onStage` reports progress for the UI. Encryption runs one move at a time for the whole page (see chain.ts).
  */
 export async function playMove(
   p: Player,
@@ -25,10 +25,13 @@ export async function playMove(
   seat: number,
   cell: number,
   claim: boolean,
-  onStage?: (s: "encrypting" | "sending" | "confirming" | "decrypting") => void,
+  onStage?: (s: "queued" | "encrypting" | "sending" | "confirming" | "decrypting") => void,
+  opts: { prio?: number; endsAt?: number } = {},
 ): Promise<{ grade: number | null }> {
-  onStage?.("encrypting");
-  const enc = await encryptMove(p.address, cell, claim);
+  onStage?.("queued");
+  const enc = await encryptMove(p.address, cell, claim, opts.prio ?? 0, () => onStage?.("encrypting"));
+  // A move sealed too close to the end would land after the clock and revert: don't send it.
+  if (opts.endsAt && Date.now() / 1000 > opts.endsAt - 4) throw new Error("Time ran out before this move was sealed.");
   onStage?.("sending");
   const tx = await sendTx(p, "move", matchId, enc.handles[0], enc.handles[1], enc.inputProof);
   onStage?.("confirming");

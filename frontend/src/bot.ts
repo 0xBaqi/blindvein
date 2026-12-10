@@ -4,10 +4,15 @@ import { type Brain, choose } from "./botBrain";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Moves the bot keeps in flight at once (sends share one nonce queue, so this is safe). */
-const LANES = 2;
-/** Average pause before each move, in ms. The main difficulty knob: lower is stronger. */
-const THINK_MS = 12000;
+/**
+ * One move in flight at a time. The bot encrypts in the same browser as the player, so it must
+ * never compete for the device: its encryptions also run at lower priority than the player's.
+ */
+const LANES = 1;
+/** Average pause before each move, in ms. The difficulty knob: lower is stronger. */
+const THINK_MS = 4000;
+/** Encryption-lane priority: the player's moves (0) always go first. */
+const BOT_PRIO = 1;
 /** Don't start a move this close to the end: it takes 10-20 s to land and would revert. */
 const CUTOFF_S = 20;
 
@@ -59,7 +64,10 @@ export class Bot {
       // still land, and claiming the same cell twice would bust the bot's own claim.
       if (claim) this.brain.claimed.add(cell);
       try {
-        const { grade } = await playMove(this.p, this.matchId, this.seat, cell, claim);
+        const { grade } = await playMove(this.p, this.matchId, this.seat, cell, claim, undefined, {
+          prio: BOT_PRIO,
+          endsAt: this.endsAt,
+        });
         if (grade !== null) this.brain.known.set(cell, grade);
         this.moves += 1;
         this.onMove();

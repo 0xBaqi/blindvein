@@ -130,21 +130,53 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`${label} timed out`)), ms))]);
 }
 
-/** Encrypt (cell, isClaim) for the match contract. Retries: the relayer occasionally hangs. */
-export async function encryptMove(user: string, cell: number, claim: boolean) {
-  const fhe = await getFhe();
-  let last: unknown;
-  for (let i = 0; i < 3; i++) {
-    try {
-      const input = fhe.createEncryptedInput(MATCH_ADDRESS, user);
-      input.add8(cell);
-      input.addBool(claim);
-      return await withTimeout(input.encrypt(), 25000, "Encryption");
-    } catch (e) {
-      last = e;
+// One encryption at a time for the whole page. Each encryption builds a proof that uses every core
+// it can get; running several at once (yours plus the bot's) starved the device and froze the page.
+// Lower priority runs first, so a player's moves always go ahead of the bot's.
+type EncJob = { prio: number; seq: number; run: () => Promise<void> };
+const encJobs: EncJob[] = [];
+let encBusy = false;
+let encSeq = 0;
+
+function pumpEncryption() {
+  if (encBusy || !encJobs.length) return;
+  encJobs.sort((a, b) => a.prio - b.prio || a.seq - b.seq);
+  const job = encJobs.shift()!;
+  encBusy = true;
+  job.run().finally(() => {
+    encBusy = false;
+    pumpEncryption();
+  });
+}
+
+function inEncryptionLane<T>(prio: number, fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    encJobs.push({ prio, seq: encSeq++, run: () => fn().then(resolve, reject) });
+    pumpEncryption();
+  });
+}
+
+/**
+ * Encrypt (cell, isClaim) for the match contract, in the page's single encryption lane.
+ * `onStart` fires when this move's turn in the lane comes up. One retry: the relayer occasionally hangs.
+ */
+export function encryptMove(user: string, cell: number, claim: boolean, prio = 0, onStart?: () => void) {
+  return inEncryptionLane(prio, async () => {
+    onStart?.();
+    const fhe = await getFhe();
+    let last: unknown;
+    for (let i = 0; i < 2; i++) {
+      try {
+        const input = fhe.createEncryptedInput(MATCH_ADDRESS, user);
+        input.add8(cell);
+        input.addBool(claim);
+        return await withTimeout(input.encrypt(), 60000, "Encryption");
+      } catch (e) {
+        last = e;
+      }
     }
-  }
-  throw last;
+    throw last;
+  });
 }
 
 const ZERO = "0x" + "0".repeat(64);

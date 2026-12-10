@@ -4,6 +4,8 @@ import { Bot } from "./bot";
 import { CELLS, CLAIM_FEE, MAX_GRADE, cellName, playMove } from "./moves";
 
 const PHASES = ["Lobby", "Live", "Done"] as const;
+/** Moves a player can have on their way at once. Each one needs its own encryption proof. */
+const MAX_IN_FLIGHT = 3;
 const SEAT_COLORS = ["#f0bd45", "#5ec8e5", "#ee7fa3", "#8fd36a"];
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -24,7 +26,7 @@ type LocalMove = {
   key: string;
   cell: number;
   claim: boolean;
-  stage: "encrypting" | "sending" | "confirming" | "decrypting" | "done" | "failed";
+  stage: "queued" | "encrypting" | "sending" | "confirming" | "decrypting" | "done" | "failed";
   grade: number | null;
   error?: string;
 };
@@ -181,6 +183,16 @@ export default function Game() {
     setScoring(true);
     (async () => {
       try {
+        // Ask the sponsor to score every seat first, so the end of the match doesn't depend on this
+        // device. If it's unavailable or slow, score from this browser as before.
+        const sponsored = await fetch("/api/score", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ matchId: state.id.toString() }),
+        })
+          .then((r) => r.ok)
+          .catch(() => false);
+        if (sponsored) await waitUntil(async () => (await readMatch(state.id))?.phase === "Done", 75000).catch(() => undefined);
         // Score every unscored seat. Reads can lag a block behind, so retry a few passes and skip errors
         // (e.g. a seat someone else just scored); the last seat scored triggers the reveal.
         for (let pass = 0; pass < 6; pass++) {
@@ -308,7 +320,7 @@ export default function Game() {
     });
 
   const act = (claim: boolean) => {
-    if (selected === null || !state || mySeat < 0) return;
+    if (selected === null || !state || mySeat < 0 || atCap) return;
     const cell = selected;
     const key = `${Date.now()}-${Math.random()}`;
     const entry: LocalMove = { key, cell, claim, stage: "encrypting", grade: null };
@@ -324,7 +336,7 @@ export default function Game() {
         saveMoves(state.id, me.address, next);
         return next;
       });
-    playMove(me, state.id, mySeat, cell, claim, (stage) => update({ stage }))
+    playMove(me, state.id, mySeat, cell, claim, (stage) => update({ stage }), { endsAt: state.endsAt })
       .then(({ grade }) => {
         update({ stage: "done", grade });
         refresh();
@@ -349,6 +361,8 @@ export default function Game() {
   });
   const myClaims = moves.filter((m) => m.claim && m.stage !== "failed");
   const pendingCells = new Set(moves.filter((m) => !["done", "failed"].includes(m.stage)).map((m) => m.cell));
+  const inFlight = moves.filter((m) => !["done", "failed"].includes(m.stage)).length;
+  const atCap = inFlight >= MAX_IN_FLIGHT;
   const claimedCells = new Set(myClaims.map((m) => m.cell));
 
   const view = Array.from({ length: CELLS }, (_, i) => {
@@ -490,17 +504,21 @@ export default function Game() {
         {live && mySeat >= 0 && (
           <div className="actionbar">
             {selected === null ? (
-              <p>Tap a cell. Sample to look underground; claim (−{CLAIM_FEE}) to stake it.</p>
+              <p>
+                {atCap
+                  ? `${MAX_IN_FLIGHT} moves on their way. Pick your next cell while they land.`
+                  : `Tap a cell. Sample to look underground; claim (−${CLAIM_FEE}) to stake it.`}
+              </p>
             ) : (
               <>
                 <span className="cellname">
                   {cellName(selected)}
                   {known.has(selected) && <small> · {known.get(selected)} g/t</small>}
                 </span>
-                <button className="btn" onClick={() => act(false)} disabled={known.has(selected) || pendingCells.has(selected)}>
+                <button className="btn" onClick={() => act(false)} disabled={atCap || known.has(selected) || pendingCells.has(selected)}>
                   Sample
                 </button>
-                <button className="btn gold" onClick={() => act(true)} disabled={claimedCells.has(selected)}>
+                <button className="btn gold" onClick={() => act(true)} disabled={atCap || claimedCells.has(selected)}>
                   Claim −{CLAIM_FEE}
                 </button>
               </>
@@ -618,7 +636,9 @@ export default function Game() {
                         : `${m.grade} g/t`
                       : m.stage === "failed"
                         ? "failed"
-                        : m.stage === "encrypting"
+                        : m.stage === "queued"
+                          ? "queued…"
+                          : m.stage === "encrypting"
                           ? "encrypting…"
                           : m.stage === "sending"
                             ? "sending…"
@@ -630,7 +650,7 @@ export default function Game() {
               ))}
             </ul>
             <p className="fine">
-              Claims: {myClaims.length} (−{myClaims.length * CLAIM_FEE} gold in fees). Moves run in parallel; keep playing while they land.
+              Claims: {myClaims.length} (−{myClaims.length * CLAIM_FEE} gold in fees). Up to {MAX_IN_FLIGHT} moves at a time; each takes 10–30 s to seal and land.
             </p>
           </div>
         )}
