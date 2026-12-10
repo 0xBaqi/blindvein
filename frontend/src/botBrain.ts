@@ -47,7 +47,12 @@ const shuffle = <T>(a: T[], rnd: () => number) => {
   return a;
 };
 
-export function choose(b: Brain, rnd: () => number = Math.random): Choice {
+/**
+ * Pick the next move. `movesLeft` is how many more moves (this one included) can still land before
+ * the clock. On a phone a move takes ~30 s, so a match may only allow 4-5: when the budget is that
+ * small, exploring is wasted, and an unsampled cell (expected 8.5 vs a fee of 6) is still a profit.
+ */
+export function choose(b: Brain, rnd: () => number = Math.random, movesLeft = Infinity): Choice {
   const busy = (c: number) => b.claimed.has(c) || b.pending.has(c);
   const samplesIn = (p: number) => patchCells(p).filter((c) => b.known.has(c)).map((c) => b.known.get(c)!);
 
@@ -68,6 +73,19 @@ export function choose(b: Brain, rnd: () => number = Math.random): Choice {
   }
   claims.sort((x, y) => y.value - x.value || x.cell - y.cell);
   if (claims.length) return { cell: claims[0].cell, claim: true };
+
+  // 1b. Out of time to explore: claim the best expected cell left, sampled patch or not.
+  if (movesLeft <= 2) {
+    const blind: { cell: number; value: number }[] = [];
+    for (let c = 0; c < CELLS; c++) {
+      if (busy(c) || b.known.has(c)) continue;
+      const value = estimate(samplesIn(patchOf(c))).mean;
+      if (value >= CLAIM_FEE + 2) blind.push({ cell: c, value: value + rnd() * 0.01 });
+    }
+    blind.sort((x, y) => y.value - x.value);
+    if (blind.length) return { cell: blind[0].cell, claim: true };
+    return null;
+  }
 
   // 2. Explore: sample one cell in each patch nobody (of ours) has looked at yet.
   const pendingPatches = new Set([...b.pending].map(patchOf));

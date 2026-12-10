@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FAUCET_URL, balanceOf, ensureFunded, friendlyError, getFhe, getPlayer, publicDecrypt, readGame, sendTx, waitTx } from "./chain";
+import { FAUCET_URL, balanceOf, ensureFunded, friendlyError, getFhe, getPlayer, isLate, publicDecrypt, readGame, sendTx, sendWhenSynced, waitTx } from "./chain";
 import { Bot } from "./bot";
 import { CELLS, CLAIM_FEE, MAX_GRADE, cellName, playMove } from "./moves";
 
 const PHASES = ["Lobby", "Live", "Done"] as const;
 /** Moves a player can have on their way at once. Each one needs its own encryption proof. */
 const MAX_IN_FLIGHT = 3;
+/** No new moves in the last seconds: a move takes 10–30 s to seal and land, so it would miss the clock. */
+const LOCK_S = 15;
+/** From here on, warn that a new move may not make it. */
+const WARN_S = 45;
 const SEAT_COLORS = ["#f0bd45", "#5ec8e5", "#ee7fa3", "#8fd36a"];
 const ZERO_ADDR = "0x0000000000000000000000000000000000000000";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -26,7 +30,7 @@ type LocalMove = {
   key: string;
   cell: number;
   claim: boolean;
-  stage: "queued" | "encrypting" | "sending" | "confirming" | "decrypting" | "done" | "failed";
+  stage: "queued" | "encrypting" | "sending" | "confirming" | "decrypting" | "done" | "failed" | "late";
   grade: number | null;
   error?: string;
 };
@@ -63,11 +67,12 @@ const movesKey = (id: bigint, a: string) => `blindvein:moves:${import.meta.env.V
 function loadMoves(id: bigint, a: string): LocalMove[] {
   try {
     const list = JSON.parse(localStorage.getItem(movesKey(id, a)) || "[]") as LocalMove[];
-    return list.map((m) => (m.stage === "done" ? m : { ...m, stage: "failed" as const, error: "Interrupted by reload" }));
+    return list.map((m) => (isFinished(m) ? m : { ...m, stage: "failed" as const, error: "Interrupted by reload" }));
   } catch {
     return [];
   }
 }
+const isFinished = (m: LocalMove) => m.stage === "done" || m.stage === "failed" || m.stage === "late";
 function saveMoves(id: bigint, a: string, moves: LocalMove[]) {
   try {
     localStorage.setItem(movesKey(id, a), JSON.stringify(moves));
@@ -277,10 +282,10 @@ export default function Game() {
         const id = await createMatchTx();
         await waitUntil(async () => (await readMatch(id)) !== null);
         step(2);
-        await waitTx(await sendTx(botPlayer, "joinMatch", id));
+        await sendWhenSynced(botPlayer, "joinMatch", [id], { stale: ["NoMatch"], done: ["AlreadyJoined"] });
         await waitUntil(async () => (await readMatch(id))?.playerCount === 2);
         step(3);
-        await waitTx(await sendTx(me, "startMatch", id));
+        await sendWhenSynced(me, "startMatch", [id], { stale: ["NotEnoughPlayers"] });
         await waitUntil(async () => (await readMatch(id))?.phase === "Live");
         bot.current?.stop();
         bot.current = null;
@@ -307,20 +312,20 @@ export default function Game() {
       step(0);
       await ensureFunded(me.address);
       step(1);
-      await waitTx(await sendTx(me, "joinMatch", state!.id));
+      await sendWhenSynced(me, "joinMatch", [state!.id], { stale: ["NoMatch"], done: ["AlreadyJoined"] });
       await waitUntil(async () => (await readMatch(state!.id))?.players.some((p) => p.toLowerCase() === me.address.toLowerCase()) ?? false);
       await refresh();
     });
 
   const start = () =>
     runSetup(["Starting the 4-minute clock"], async () => {
-      await waitTx(await sendTx(me, "startMatch", state!.id));
+      await sendWhenSynced(me, "startMatch", [state!.id], { stale: ["NotEnoughPlayers"] });
       await waitUntil(async () => (await readMatch(state!.id))?.phase === "Live");
       await refresh();
     });
 
   const act = (claim: boolean) => {
-    if (selected === null || !state || mySeat < 0 || atCap) return;
+    if (selected === null || !state || mySeat < 0 || atCap || locked) return;
     const cell = selected;
     const key = `${Date.now()}-${Math.random()}`;
     const entry: LocalMove = { key, cell, claim, stage: "encrypting", grade: null };
@@ -341,7 +346,7 @@ export default function Game() {
         update({ stage: "done", grade });
         refresh();
       })
-      .catch((e) => update({ stage: "failed", error: friendlyError(e) }));
+      .catch((e) => update({ stage: isLate(e) ? "late" : "failed", error: friendlyError(e) }));
   };
 
   const leave = () => {
@@ -359,9 +364,9 @@ export default function Game() {
   moves.forEach((m) => {
     if (!m.claim && m.grade !== null) known.set(m.cell, m.grade);
   });
-  const myClaims = moves.filter((m) => m.claim && m.stage !== "failed");
-  const pendingCells = new Set(moves.filter((m) => !["done", "failed"].includes(m.stage)).map((m) => m.cell));
-  const inFlight = moves.filter((m) => !["done", "failed"].includes(m.stage)).length;
+  const myClaims = moves.filter((m) => m.claim && m.stage !== "failed" && m.stage !== "late");
+  const pendingCells = new Set(moves.filter((m) => !isFinished(m)).map((m) => m.cell));
+  const inFlight = moves.filter((m) => !isFinished(m)).length;
   const atCap = inFlight >= MAX_IN_FLIGHT;
   const claimedCells = new Set(myClaims.map((m) => m.cell));
 
@@ -379,6 +384,7 @@ export default function Game() {
 
   const live = state?.phase === "Live" && now < state.endsAt;
   const left = state ? Math.max(0, Math.ceil(state.endsAt - now)) : 0;
+  const locked = live && left <= LOCK_S;
   const timer = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
   const inviteLink = state ? `${window.location.origin}${window.location.pathname}?match=${state.id}` : "";
   const label = (s: number) => (s === mySeat ? "You" : s === botSeat && botMode ? "Bot" : short(state!.players[s]));
@@ -503,9 +509,13 @@ export default function Game() {
         </div>
         {live && mySeat >= 0 && (
           <div className="actionbar">
-            {selected === null ? (
+            {locked ? (
+              <p>Last seconds: new moves can't land in time. Your sealed moves are finishing.</p>
+            ) : selected === null ? (
               <p>
-                {atCap
+                {left <= WARN_S
+                  ? `Under ${WARN_S} s left: moves take 10–30 s to land, so a new one may not make it.`
+                  : atCap
                   ? `${MAX_IN_FLIGHT} moves on their way. Pick your next cell while they land.`
                   : `Tap a cell. Sample to look underground; claim (−${CLAIM_FEE}) to stake it.`}
               </p>
@@ -626,7 +636,7 @@ export default function Game() {
             <h3>Your moves</h3>
             <ul className="samples">
               {[...moves].reverse().map((m) => (
-                <li key={m.key} className={m.stage === "failed" ? "failed" : ""}>
+                <li key={m.key} className={m.stage === "failed" ? "failed" : m.stage === "late" ? "late" : ""}>
                   <span>{m.claim ? "Claim" : "Sample"}</span>
                   <span>{cellName(m.cell)}</span>
                   <b title={m.error}>
@@ -636,6 +646,8 @@ export default function Game() {
                         : `${m.grade} g/t`
                       : m.stage === "failed"
                         ? "failed"
+                        : m.stage === "late"
+                          ? "missed the clock"
                         : m.stage === "queued"
                           ? "queued…"
                           : m.stage === "encrypting"

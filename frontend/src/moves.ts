@@ -1,4 +1,4 @@
-import { type Player, encryptMove, isSet, readGame, sendTx, userDecrypt, waitTx } from "./chain";
+import { LATE_MARGIN_S, type Player, encryptMove, isSet, lateError, readGame, sendTx, userDecrypt, waitTx } from "./chain";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const CELLS = 36;
@@ -29,9 +29,9 @@ export async function playMove(
   opts: { prio?: number; endsAt?: number } = {},
 ): Promise<{ grade: number | null }> {
   onStage?.("queued");
-  const enc = await encryptMove(p.address, cell, claim, opts.prio ?? 0, () => onStage?.("encrypting"));
+  const enc = await encryptMove(p.address, cell, claim, opts.prio ?? 0, () => onStage?.("encrypting"), opts.endsAt);
   // A move sealed too close to the end would land after the clock and revert: don't send it.
-  if (opts.endsAt && Date.now() / 1000 > opts.endsAt - 4) throw new Error("Time ran out before this move was sealed.");
+  if (opts.endsAt && Date.now() / 1000 > opts.endsAt - LATE_MARGIN_S) throw lateError();
   onStage?.("sending");
   const tx = await sendTx(p, "move", matchId, enc.handles[0], enc.handles[1], enc.inputProof);
   onStage?.("confirming");

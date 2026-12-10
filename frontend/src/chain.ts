@@ -132,16 +132,23 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
 
 // One encryption at a time for the whole page. Each encryption builds a proof that uses every core
 // it can get; running several at once (yours plus the bot's) starved the device and froze the page.
-// Lower priority runs first, so a player's moves always go ahead of the bot's.
+// Lower priority runs first, but not forever: after FAIR_STREAK higher-priority proofs in a row, a
+// waiting lower-priority job (the bot) gets the next slot. Strict priority starved the bot to 1 claim
+// a match, because a player who keeps 3 moves queued never leaves the lane empty.
+const FAIR_STREAK = 2;
 type EncJob = { prio: number; seq: number; run: () => Promise<void> };
 const encJobs: EncJob[] = [];
 let encBusy = false;
 let encSeq = 0;
+let encStreak = 0; // top-priority proofs run since a lower-priority one last ran
 
 function pumpEncryption() {
   if (encBusy || !encJobs.length) return;
   encJobs.sort((a, b) => a.prio - b.prio || a.seq - b.seq);
-  const job = encJobs.shift()!;
+  const lowIdx = encJobs.findIndex((j) => j.prio > encJobs[0].prio);
+  const idx = lowIdx >= 0 && encStreak >= FAIR_STREAK ? lowIdx : 0;
+  const [job] = encJobs.splice(idx, 1);
+  encStreak = idx === 0 && job.prio === 0 ? encStreak + 1 : 0;
   encBusy = true;
   job.run().finally(() => {
     encBusy = false;
@@ -160,8 +167,10 @@ function inEncryptionLane<T>(prio: number, fn: () => Promise<T>): Promise<T> {
  * Encrypt (cell, isClaim) for the match contract, in the page's single encryption lane.
  * `onStart` fires when this move's turn in the lane comes up. One retry: the relayer occasionally hangs.
  */
-export function encryptMove(user: string, cell: number, claim: boolean, prio = 0, onStart?: () => void) {
+export function encryptMove(user: string, cell: number, claim: boolean, prio = 0, onStart?: () => void, endsAt?: number) {
   return inEncryptionLane(prio, async () => {
+    // Its turn came too late to land before the clock: skip it and free the lane.
+    if (endsAt && Date.now() / 1000 > endsAt - LATE_MARGIN_S) throw lateError();
     onStart?.();
     const fhe = await getFhe();
     let last: unknown;
@@ -178,6 +187,15 @@ export function encryptMove(user: string, cell: number, claim: boolean, prio = 0
     throw last;
   });
 }
+
+/** Seconds before the end after which a sealed move would land too late. */
+export const LATE_MARGIN_S = 4;
+export function lateError() {
+  const e = new Error("Missed the clock: this move couldn't land before time ran out.");
+  e.name = "Late";
+  return e;
+}
+export const isLate = (e: unknown) => (e as Error)?.name === "Late" || revertName(e) === "TimeUp";
 
 const ZERO = "0x" + "0".repeat(64);
 export const isSet = (h: string | undefined | null): h is string => !!h && h !== ZERO;
@@ -266,9 +284,56 @@ export async function userDecrypt(p: Player, handles: string[]): Promise<Map<str
   return out;
 }
 
+/**
+ * The contract error name behind a failed call. ethers only decodes errors it sees on a sent call;
+ * on gas estimation it reports "unknown custom error" even for our own errors, so decode the raw data.
+ */
+export function revertName(e: unknown): string | undefined {
+  const err = e as { revert?: { name?: string }; data?: unknown; info?: { error?: { data?: unknown } }; error?: { data?: unknown } };
+  if (err?.revert?.name) return err.revert.name;
+  for (const d of [err?.data, err?.info?.error?.data, err?.error?.data]) {
+    const hex = typeof d === "string" ? d : typeof (d as { data?: unknown })?.data === "string" ? (d as { data: string }).data : null;
+    if (!hex || !/^0x[0-9a-f]{8}/i.test(hex)) continue;
+    try {
+      const parsed = readGame.interface.parseError(hex);
+      if (parsed) return parsed.name;
+    } catch {
+      /* not one of ours */
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Send a call that depends on a transaction that just landed (join after create, start after join).
+ * The public RPC answers from several nodes, some a block behind, so the gas estimate can run against
+ * old state and revert with NoMatch / NotEnoughPlayers. Those are retried; anything else is thrown.
+ * `done` lists errors that mean an earlier attempt already went through (e.g. AlreadyJoined).
+ */
+export async function sendWhenSynced(
+  p: Player,
+  method: string,
+  args: unknown[],
+  opts: { stale: string[]; done?: string[]; tries?: number },
+): Promise<void> {
+  const tries = opts.tries ?? 8;
+  for (let i = 0; ; i++) {
+    try {
+      await waitTx(await sendTx(p, method, ...args));
+      return;
+    } catch (e) {
+      const name = revertName(e);
+      if (name && opts.done?.includes(name)) return;
+      if (!name || !opts.stale.includes(name) || i >= tries - 1) throw e;
+      await sleep(2500);
+    }
+  }
+}
+
 export function friendlyError(e: unknown): string {
-  const err = e as { shortMessage?: string; message?: string; revert?: { name?: string } };
-  const name = err?.revert?.name;
+  const err = e as { shortMessage?: string; message?: string };
+  if ((e as Error)?.name === "Late") return (e as Error).message;
+  const name = revertName(e);
   const known: Record<string, string> = {
     NoMatch: "That match doesn't exist.",
     WrongPhase: "The match isn't at that stage.",
