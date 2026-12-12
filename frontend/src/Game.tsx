@@ -472,7 +472,9 @@ export default function Game() {
   }
 
   // ───── match ─────
-  const winners = final ? final.scores.map((s, i) => (s === Math.max(...final.scores) ? i : -1)).filter((i) => i >= 0) : [];
+  // Nobody wins a match where every score is 0: no crowns, no "shared win".
+  const topScore = final ? Math.max(...final.scores) : 0;
+  const winners = final && topScore > 0 ? final.scores.map((s, i) => (s === topScore ? i : -1)).filter((i) => i >= 0) : [];
   return (
     <main className="game">
       <section className="board-wrap">
@@ -620,7 +622,7 @@ export default function Game() {
 
               {final && mySeat >= 0 && (
                 <p className="result">
-                  {winners.includes(mySeat) ? (winners.length > 1 ? "Shared win! 👑" : "You win! 👑") : "Not this time."} Your gold:{" "}
+                  {winners.length === 0 ? "Nobody struck gold." : winners.includes(mySeat) ? (winners.length > 1 ? "Shared win! 👑" : "You win! 👑") : "Not this time."} Your gold:{" "}
                   <b className="big">{final.scores[mySeat]}</b>
                 </p>
               )}
@@ -647,7 +649,10 @@ export default function Game() {
             <ul className="samples">
               {[...moves].reverse().map((m) => (
                 <li key={m.key} className={m.stage === "failed" ? "failed" : m.stage === "late" ? "late" : ""}>
-                  <span>{m.claim ? "Claim" : "Sample"}</span>
+                  <span>
+                    {m.claim ? "Claim" : "Sample"}
+                    {m.stage === "failed" && m.error && <small className="why">{m.error}</small>}
+                  </span>
                   <span>{cellName(m.cell)}</span>
                   <b title={m.error}>
                     {m.stage === "done"

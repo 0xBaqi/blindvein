@@ -295,3 +295,4 @@ a.brand { color: inherit; text-decoration: none; }
 @media (max-width: 760px) {
   .stats-head { grid-template-columns: 1fr; }
 }
+.samples li .why { display: block; font-size: 0.78em; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }

@@ -1,4 +1,4 @@
-import { LATE_MARGIN_S, type Player, encryptMove, isReverted, isSet, lateError, readGame, sendTx, userDecrypt, waitTx } from "./chain";
+import { LATE_MARGIN_S, provider, type Player, encryptMove, isReverted, isSet, lateError, readGame, sendTx, userDecrypt, waitTx } from "./chain";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const CELLS = 36;
@@ -42,7 +42,8 @@ export async function playMove(
       break;
     } catch (e) {
       // Mined in the block at the deadline: the contract said TimeUp. Report it as late, not broken.
-      if (opts.endsAt && Date.now() / 1000 > opts.endsAt - LATE_MARGIN_S) throw lateError();
+      // Check the chain's clock too: a phone clock running behind would call a TimeUp revert "failed".
+      if (opts.endsAt && (Date.now() / 1000 > opts.endsAt - LATE_MARGIN_S || (await chainPastDeadline(opts.endsAt)))) throw lateError();
       // Reverted because the block's FHE budget ran out (other apps on Sepolia): send it again.
       if (!isReverted(e) || attempt >= 2) throw e;
     }
@@ -67,4 +68,14 @@ export async function playMove(
   const res = await userDecrypt(p, [handle]);
   const v = res.get(handle.toLowerCase());
   return { grade: v === undefined || v === CLAIM_MARK ? null : v };
+}
+
+/** True when the latest Sepolia block is at or past the match's end (moves mined then revert TimeUp). */
+async function chainPastDeadline(endsAt: number): Promise<boolean> {
+  try {
+    const b = await provider.getBlock("latest");
+    return !!b && b.timestamp >= endsAt;
+  } catch {
+    return false;
+  }
 }
