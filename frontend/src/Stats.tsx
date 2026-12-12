@@ -142,7 +142,7 @@ export default function Stats() {
                           : r.scores === "error"
                             ? "—"
                             : Array.isArray(r.scores)
-                              ? `${r.scores[s]} g${r.scores[s] === best ? " 👑" : ""}`
+                              ? `${r.scores[s]} g${(best ?? 0) > 0 && r.scores[s] === best ? " 👑" : ""}`
                               : r.status === "Done"
                                 ? "…"
                                 : "sealed"}
